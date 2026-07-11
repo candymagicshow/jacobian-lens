@@ -1,0 +1,426 @@
+"""Trusted local-HuggingFace smoke test for the Qwen 4B baseline.
+
+This script deliberately stops before fitting a complete Jacobian.  It first
+checks that the HuggingFace wrapper reproduces the outer model's logits.  Later
+stages add small, selected-dimension activation-gradient checks only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import sys
+from pathlib import Path
+from typing import Any
+
+import torch
+import torch.nn.functional as F
+import transformers
+
+import jlens
+
+DEFAULT_PROMPT = "The capital of France is"
+PROMPT_CASES = (
+    ("newline_punctuation", "First line, with punctuation!\nSecond line: ready?"),
+    ("cjk", "语言模型可以理解中文，也可以読む日本語。"),
+)
+MODEL_PATH_ENV = "QWEN4B_MODEL_PATH"
+
+
+class SmokeFailure(RuntimeError):
+    """A required smoke-test invariant failed."""
+
+
+def _jsonable_config(config: Any) -> dict[str, Any]:
+    if hasattr(config, "to_dict"):
+        return config.to_dict()
+    raise SmokeFailure(f"config {type(config).__name__} has no to_dict()")
+
+
+def _dtype_from_name(name: str) -> torch.dtype:
+    normalized = name.lower().replace("torch.", "")
+    choices = {
+        "bfloat16": torch.bfloat16,
+        "bf16": torch.bfloat16,
+        "float16": torch.float16,
+        "fp16": torch.float16,
+    }
+    try:
+        return choices[normalized]
+    except KeyError as exc:
+        raise SmokeFailure(
+            f"unsupported dtype {name!r}; choose bfloat16/bf16 or float16/fp16"
+        ) from exc
+
+
+def _resolve_model_path(cli_value: str | None) -> Path:
+    raw = cli_value or os.environ.get(MODEL_PATH_ENV)
+    if not raw:
+        raise SmokeFailure(
+            f"model path is required: pass --model-path or set {MODEL_PATH_ENV}"
+        )
+    path = Path(raw).expanduser().resolve(strict=True)
+    if not path.is_dir():
+        raise SmokeFailure(f"model path is not a directory: {path}")
+    if not (path / "config.json").is_file():
+        raise SmokeFailure(f"model directory has no config.json: {path}")
+    return path
+
+
+def _validate_runtime(device: torch.device, dtype: torch.dtype) -> dict[str, Any]:
+    if device.type != "cuda":
+        raise SmokeFailure(f"this baseline requires CUDA, got device={device}")
+    if device.index not in (None, 0):
+        raise SmokeFailure(f"single-GPU baseline only permits cuda or cuda:0, got {device}")
+    if not torch.cuda.is_available():
+        raise SmokeFailure("CUDA is unavailable")
+    if torch.version.cuda is None:
+        raise SmokeFailure("installed PyTorch is CPU-only (torch.version.cuda is None)")
+    if dtype == torch.bfloat16 and not torch.cuda.is_bf16_supported():
+        raise SmokeFailure(
+            "BF16 was requested but torch.cuda.is_bf16_supported() is false; "
+            "rerun explicitly with --dtype float16 only after recording this failure"
+        )
+    torch.cuda.set_device(0)
+    return {
+        "python": sys.version,
+        "platform": platform.platform(),
+        "torch": torch.__version__,
+        "transformers": transformers.__version__,
+        "torch_cuda": torch.version.cuda,
+        "cuda_available": torch.cuda.is_available(),
+        "cuda_device_count": torch.cuda.device_count(),
+        "gpu": torch.cuda.get_device_name(0),
+        "compute_capability": list(torch.cuda.get_device_capability(0)),
+        "bf16_supported": torch.cuda.is_bf16_supported(),
+        "cudnn": torch.backends.cudnn.version(),
+    }
+
+
+def _parameter_summary(hf_model: torch.nn.Module) -> dict[str, Any]:
+    dtype_counts: dict[str, int] = {}
+    device_counts: dict[str, int] = {}
+    for parameter in hf_model.parameters():
+        n = parameter.numel()
+        dtype_counts[str(parameter.dtype)] = dtype_counts.get(str(parameter.dtype), 0) + n
+        device_counts[str(parameter.device)] = (
+            device_counts.get(str(parameter.device), 0) + n
+        )
+    return {"dtype_parameter_counts": dtype_counts, "device_parameter_counts": device_counts}
+
+
+def _validate_model_placement(hf_model: torch.nn.Module, device: torch.device) -> None:
+    if getattr(hf_model, "is_quantized", False):
+        raise SmokeFailure("quantized models are not permitted for this baseline")
+    if getattr(hf_model.config, "quantization_config", None) is not None:
+        raise SmokeFailure("model config contains quantization_config")
+    devices = {parameter.device for parameter in hf_model.parameters()}
+    expected_index = 0 if device.index is None else device.index
+    wrong = sorted(str(d) for d in devices if d.type != "cuda" or d.index != expected_index)
+    if wrong:
+        raise SmokeFailure(f"model has parameters outside cuda:{expected_index}: {wrong}")
+
+
+def _special_tokens(tokenizer: Any) -> dict[str, Any]:
+    names = ("bos", "eos", "pad", "unk", "sep", "cls", "mask")
+    return {
+        name: {
+            "token": getattr(tokenizer, f"{name}_token", None),
+            "id": getattr(tokenizer, f"{name}_token_id", None),
+        }
+        for name in names
+    }
+
+
+def _token_rows(tokenizer: Any, input_ids: torch.Tensor) -> list[dict[str, Any]]:
+    rows = []
+    for index, token_id in enumerate(input_ids[0].tolist()):
+        rows.append(
+            {
+                "index": index,
+                "token_id": token_id,
+                "decoded_fragment": tokenizer.decode(
+                    [token_id], clean_up_tokenization_spaces=False
+                ),
+            }
+        )
+    return rows
+
+
+def compare_logits(reference: torch.Tensor, candidate: torch.Tensor) -> dict[str, Any]:
+    """Return global and per-position metrics without applying loose tolerances."""
+    shape_match = reference.shape == candidate.shape
+    if not shape_match:
+        return {
+            "shape_match": False,
+            "reference_shape": list(reference.shape),
+            "candidate_shape": list(candidate.shape),
+        }
+
+    ref = reference.float()
+    got = candidate.float()
+    difference = got - ref
+    ref_top1 = ref.argmax(dim=-1)
+    got_top1 = got.argmax(dim=-1)
+    ref_top5 = ref.topk(5, dim=-1).indices
+    got_top5 = got.topk(5, dim=-1).indices
+    overlaps = []
+    per_position = []
+    for position in range(ref.shape[1]):
+        overlap = len(set(ref_top5[0, position].tolist()) & set(got_top5[0, position].tolist()))
+        overlaps.append(overlap)
+        pos_ref = ref[0, position]
+        pos_got = got[0, position]
+        pos_diff = difference[0, position]
+        per_position.append(
+            {
+                "position": position,
+                "top1_reference": int(ref_top1[0, position]),
+                "top1_candidate": int(got_top1[0, position]),
+                "top1_match": bool(ref_top1[0, position] == got_top1[0, position]),
+                "top5_overlap": overlap,
+                "max_absolute_error": pos_diff.abs().max().item(),
+                "mean_absolute_error": pos_diff.abs().mean().item(),
+                "relative_l2_error": (
+                    pos_diff.norm() / pos_ref.norm().clamp_min(torch.finfo(torch.float32).tiny)
+                ).item(),
+                "cosine_similarity": F.cosine_similarity(
+                    pos_ref.unsqueeze(0), pos_got.unsqueeze(0)
+                ).item(),
+            }
+        )
+
+    top1_matches = ref_top1 == got_top1
+    finite_ref = torch.isfinite(ref)
+    finite_got = torch.isfinite(got)
+    return {
+        "shape_match": True,
+        "reference_shape": list(reference.shape),
+        "candidate_shape": list(candidate.shape),
+        "top1_match_count": int(top1_matches.sum()),
+        "top1_total": top1_matches.numel(),
+        "top1_match_fraction": top1_matches.float().mean().item(),
+        "top5_overlap_min": min(overlaps),
+        "top5_overlap_mean": sum(overlaps) / len(overlaps),
+        "maximum_absolute_error": difference.abs().max().item(),
+        "mean_absolute_error": difference.abs().mean().item(),
+        "relative_l2_error": (
+            difference.norm() / ref.norm().clamp_min(torch.finfo(torch.float32).tiny)
+        ).item(),
+        "cosine_similarity": F.cosine_similarity(ref.flatten(), got.flatten(), dim=0).item(),
+        "reference_nan_count": int(torch.isnan(ref).sum()),
+        "reference_inf_count": int(torch.isinf(ref).sum()),
+        "candidate_nan_count": int(torch.isnan(got).sum()),
+        "candidate_inf_count": int(torch.isinf(got).sum()),
+        "reference_finite_fraction": finite_ref.float().mean().item(),
+        "candidate_finite_fraction": finite_got.float().mean().item(),
+        "per_position": per_position,
+    }
+
+
+def _validate_equivalence(metrics: dict[str, Any], case_name: str) -> None:
+    if not metrics["shape_match"]:
+        raise SmokeFailure(
+            f"{case_name}: wrapper logits shape differs from HuggingFace logits"
+        )
+    nonfinite = sum(
+        metrics[key]
+        for key in (
+            "reference_nan_count",
+            "reference_inf_count",
+            "candidate_nan_count",
+            "candidate_inf_count",
+        )
+    )
+    if nonfinite:
+        raise SmokeFailure(f"{case_name}: logits contain {nonfinite} NaN/Inf values")
+    # These are deliberately strict ranking invariants, not relaxed numerical
+    # tolerances. Raw numerical errors are printed before this check runs.
+    if metrics["top1_match_count"] != metrics["top1_total"]:
+        raise SmokeFailure(
+            f"{case_name}: top-1 differs at "
+            f"{metrics['top1_total'] - metrics['top1_match_count']} positions"
+        )
+    if metrics["top5_overlap_min"] != 5:
+        raise SmokeFailure(
+            f"{case_name}: top-5 set differs (minimum overlap "
+            f"{metrics['top5_overlap_min']}/5)"
+        )
+
+
+def _load_tokenizer(model_path: Path, force_bos: bool) -> Any:
+    tokenizer = transformers.AutoTokenizer.from_pretrained(
+        model_path,
+        local_files_only=True,
+        trust_remote_code=False,
+    )
+    if hasattr(tokenizer, "add_bos_token"):
+        tokenizer.add_bos_token = force_bos
+    return tokenizer
+
+
+@torch.no_grad()
+def _equivalence_case(
+    hf_model: torch.nn.Module,
+    model_path: Path,
+    prompt: str,
+    case_name: str,
+    force_bos: bool,
+) -> dict[str, Any]:
+    tokenizer = _load_tokenizer(model_path, force_bos)
+    model = jlens.from_hf(
+        hf_model, tokenizer, compile=False, force_bos=force_bos
+    )
+    input_ids = model.encode(prompt, max_length=512)
+    tokens = _token_rows(tokenizer, input_ids)
+    print(
+        json.dumps(
+            {
+                "event": "tokens",
+                "case": case_name,
+                "force_bos": force_bos,
+                "tokenizer_add_bos_token": getattr(tokenizer, "add_bos_token", None),
+                "tokens": tokens,
+            },
+            ensure_ascii=False,
+        )
+    )
+
+    reference = hf_model(input_ids=input_ids, use_cache=False).logits
+    final_layer = model.n_layers - 1
+    with jlens.ActivationRecorder(model.layers, at=[final_layer]) as recorder:
+        model.forward(input_ids)
+    candidate = model.unembed(recorder.activations[final_layer])
+    metrics = compare_logits(reference, candidate)
+    result = {
+        "case": case_name,
+        "force_bos": force_bos,
+        "prompt": prompt,
+        "token_ids": input_ids[0].tolist(),
+        "token_rows": tokens,
+        "metrics": metrics,
+    }
+    print(json.dumps({"event": "logit_comparison", **result}, ensure_ascii=False))
+    _validate_equivalence(metrics, case_name=f"{case_name}/force_bos={force_bos}")
+    return result
+
+
+def _model_metadata(
+    model_path: Path,
+    config: Any,
+    text_config: Any,
+    hf_model: torch.nn.Module,
+    model: jlens.HFLensModel,
+    tokenizer: Any,
+) -> dict[str, Any]:
+    vocab_size = getattr(text_config, "vocab_size", None)
+    if model.n_layers != text_config.num_hidden_layers:
+        raise SmokeFailure(
+            f"wrapper n_layers={model.n_layers} != text config "
+            f"num_hidden_layers={text_config.num_hidden_layers}"
+        )
+    if model.d_model != text_config.hidden_size:
+        raise SmokeFailure(
+            f"wrapper d_model={model.d_model} != text config "
+            f"hidden_size={text_config.hidden_size}"
+        )
+    output_embeddings = hf_model.get_output_embeddings()
+    input_embeddings = hf_model.get_input_embeddings()
+    tied = (
+        output_embeddings is not None
+        and input_embeddings is not None
+        and output_embeddings.weight.data_ptr() == input_embeddings.weight.data_ptr()
+    )
+    return {
+        "model_path": str(model_path),
+        "config_class": type(config).__name__,
+        "config_model_type": getattr(config, "model_type", None),
+        "config": _jsonable_config(config),
+        "text_config_class": type(text_config).__name__,
+        "text_config": _jsonable_config(text_config),
+        "layout": {
+            "path": model.layout.path,
+            "layers": model.layout.layers,
+            "norm": model.layout.norm,
+            "embed": model.layout.embed,
+            "lm_head": model.layout.lm_head,
+        },
+        "n_layers": model.n_layers,
+        "hidden_size": model.d_model,
+        "vocabulary_size": vocab_size,
+        "parameter_summary": _parameter_summary(hf_model),
+        "tokenizer_class": type(tokenizer).__name__,
+        "special_tokens": _special_tokens(tokenizer),
+        "tied_input_output_embeddings": tied,
+    }
+
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--model-path",
+        help=f"local HuggingFace model directory (or set {MODEL_PATH_ENV})",
+    )
+    parser.add_argument("--prompt", default=DEFAULT_PROMPT)
+    parser.add_argument("--dtype", default="bfloat16")
+    parser.add_argument("--device", default="cuda")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
+    model_path = _resolve_model_path(args.model_path)
+    dtype = _dtype_from_name(args.dtype)
+    device = torch.device(args.device)
+    runtime = _validate_runtime(device, dtype)
+    print(json.dumps({"event": "runtime", **runtime}, ensure_ascii=False))
+    print(json.dumps({"event": "model_path", "path": str(model_path)}))
+
+    config = transformers.AutoConfig.from_pretrained(
+        model_path,
+        local_files_only=True,
+        trust_remote_code=False,
+    )
+    hf_model = transformers.AutoModelForCausalLM.from_pretrained(
+        model_path,
+        local_files_only=True,
+        trust_remote_code=False,
+        dtype=dtype,
+    ).to(device)
+    hf_model.eval()
+    _validate_model_placement(hf_model, device)
+
+    tokenizer = _load_tokenizer(model_path, force_bos=False)
+    model = jlens.from_hf(hf_model, tokenizer, compile=False, force_bos=False)
+    text_config = config.get_text_config()
+    metadata = _model_metadata(
+        model_path, config, text_config, hf_model, model, tokenizer
+    )
+    print(json.dumps({"event": "model_metadata", **metadata}, ensure_ascii=False))
+
+    prompts = (("plain", args.prompt), *PROMPT_CASES)
+    comparisons = []
+    for force_bos in (False, True):
+        for case_name, prompt in prompts:
+            comparisons.append(
+                _equivalence_case(
+                    hf_model, model_path, prompt, case_name, force_bos
+                )
+            )
+
+    print(
+        json.dumps(
+            {
+                "event": "wrapper_equivalence_complete",
+                "cases": len(comparisons),
+                "status": "passed",
+            }
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
