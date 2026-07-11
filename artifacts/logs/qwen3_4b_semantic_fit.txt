@@ -1,0 +1,5 @@
+{"event": "semantic_cumulative_lens_saved", "lens_id": "semantic-25", "n_prompts": 25, "artifact": {"path": "D:\\study\\workPlaces\\lab\\J_space_research\\jacobian-lens\\artifacts\\lenses\\qwen3_4b_semantic_25_fp16.pt", "size_bytes": 39349059}}
+{"event": "semantic_cumulative_lens_saved", "lens_id": "semantic-50", "n_prompts": 50, "artifact": {"path": "D:\\study\\workPlaces\\lab\\J_space_research\\jacobian-lens\\artifacts\\lenses\\qwen3_4b_semantic_50_fp16.pt", "size_bytes": 39349187}}
+{"event": "semantic_cumulative_lens_saved", "lens_id": "semantic-75", "n_prompts": 75, "artifact": {"path": "D:\\study\\workPlaces\\lab\\J_space_research\\jacobian-lens\\artifacts\\lenses\\qwen3_4b_semantic_75_fp16.pt", "size_bytes": 39349251}}
+{"event": "semantic_cumulative_lens_saved", "lens_id": "semantic-100", "n_prompts": 100, "artifact": {"path": "D:\\study\\workPlaces\\lab\\J_space_research\\jacobian-lens\\artifacts\\lenses\\qwen3_4b_semantic_100_fp16.pt", "size_bytes": 39349388}}
+{"event": "semantic_merge_complete", "status": "passed", "total_wall_clock_seconds": 1.1005027999635786}
