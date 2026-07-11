@@ -22,11 +22,21 @@ import transformers
 import jlens
 
 DEFAULT_PROMPT = "The capital of France is"
+DEFAULT_GRADIENT_PROMPT = (
+    "During the quiet afternoon, a researcher opened a notebook and carefully "
+    "described the weather, the nearby railway station, several old buildings, "
+    "and the sequence of small decisions that led the team to revise its plan "
+    "before the evening meeting began."
+)
 PROMPT_CASES = (
     ("newline_punctuation", "First line, with punctuation!\nSecond line: ready?"),
     ("cjk", "语言模型可以理解中文，也可以読む日本語。"),
 )
 MODEL_PATH_ENV = "QWEN4B_MODEL_PATH"
+REPEAT_RELATIVE_L2_LIMIT = 1e-5
+BATCH_RELATIVE_L2_LIMIT = 2e-2
+BATCH_COSINE_MINIMUM = 0.999
+CAUSAL_FORBIDDEN_RATIO_LIMIT = 1e-5
 
 
 class SmokeFailure(RuntimeError):
@@ -220,6 +230,329 @@ def compare_logits(reference: torch.Tensor, candidate: torch.Tensor) -> dict[str
     }
 
 
+def gradient_statistics(gradient: torch.Tensor) -> dict[str, Any]:
+    values = gradient.float()
+    finite = torch.isfinite(values)
+    return {
+        "shape": list(gradient.shape),
+        "dtype": str(gradient.dtype),
+        "min": values.min().item(),
+        "max": values.max().item(),
+        "mean": values.mean().item(),
+        "standard_deviation": values.std(unbiased=False).item(),
+        "l2_norm": values.norm().item(),
+        "nonzero_fraction": (values != 0).float().mean().item(),
+        "nan_count": int(torch.isnan(values).sum()),
+        "inf_count": int(torch.isinf(values).sum()),
+        "finite_fraction": finite.float().mean().item(),
+    }
+
+
+def compare_gradients(reference: torch.Tensor, candidate: torch.Tensor) -> dict[str, Any]:
+    ref = reference.float()
+    got = candidate.float()
+    difference = got - ref
+    denominator = ref.norm().clamp_min(torch.finfo(torch.float32).tiny)
+    return {
+        "maximum_absolute_error": difference.abs().max().item(),
+        "mean_absolute_error": difference.abs().mean().item(),
+        "relative_l2_error": (difference.norm() / denominator).item(),
+        "cosine_similarity": F.cosine_similarity(
+            ref.flatten(), got.flatten(), dim=0
+        ).item(),
+        "exactly_equal": bool(torch.equal(reference, candidate)),
+    }
+
+
+def _selected_activation_gradients(
+    model: jlens.LensModel,
+    input_ids: torch.Tensor,
+    *,
+    source_layer: int,
+    target_layer: int,
+    target_position: int,
+    output_dimensions: list[int],
+    batch_replication: int,
+) -> tuple[dict[int, torch.Tensor], dict[str, Any]]:
+    """Capture selected Jacobian rows without constructing a full matrix."""
+    if batch_replication < 1:
+        raise SmokeFailure("batch_replication must be positive")
+    with (
+        jlens.ActivationRecorder(
+            model.layers,
+            at=[source_layer, target_layer],
+            start_graph_at=source_layer,
+        ) as recorder,
+        torch.enable_grad(),
+    ):
+        model.forward(input_ids.expand(batch_replication, -1))
+        source = recorder.activations[source_layer]
+        target = recorder.activations[target_layer]
+        graph_state = {
+            "source_requires_grad": source.requires_grad,
+            "source_is_leaf": source.is_leaf,
+            "target_requires_grad": target.requires_grad,
+            "target_has_grad_fn": target.grad_fn is not None,
+            "source_shape": list(source.shape),
+            "target_shape": list(target.shape),
+        }
+        if not source.requires_grad:
+            raise SmokeFailure("source activation does not require gradients")
+        if not target.requires_grad or target.grad_fn is None:
+            raise SmokeFailure("target activation is not connected to an autograd graph")
+
+        seq_len = target.shape[1]
+        resolved_position = (
+            target_position + seq_len if target_position < 0 else target_position
+        )
+        if not 0 <= resolved_position < seq_len:
+            raise SmokeFailure(
+                f"target_position={target_position} resolves outside sequence length {seq_len}"
+            )
+        bad_dimensions = [
+            dim for dim in output_dimensions if not 0 <= dim < target.shape[-1]
+        ]
+        if bad_dimensions:
+            raise SmokeFailure(f"output dimensions out of range: {bad_dimensions}")
+
+        gradients: dict[int, torch.Tensor] = {}
+        for index, dimension in enumerate(output_dimensions):
+            cotangent = torch.zeros_like(target)
+            cotangent[:, resolved_position, dimension] = 1.0
+            (gradient,) = torch.autograd.grad(
+                outputs=target,
+                inputs=(source,),
+                grad_outputs=cotangent,
+                retain_graph=index < len(output_dimensions) - 1,
+                allow_unused=True,
+            )
+            if gradient is None:
+                raise SmokeFailure(
+                    f"gradient is None for output dimension {dimension}"
+                )
+            if gradient.shape != source.shape:
+                raise SmokeFailure(
+                    f"gradient shape {tuple(gradient.shape)} != source shape "
+                    f"{tuple(source.shape)}"
+                )
+            first = gradient[0].detach().float().cpu()
+            stats = gradient_statistics(first)
+            if stats["nan_count"] or stats["inf_count"]:
+                raise SmokeFailure(
+                    f"gradient for output dimension {dimension} contains NaN/Inf"
+                )
+            if stats["l2_norm"] == 0.0 or stats["nonzero_fraction"] == 0.0:
+                raise SmokeFailure(
+                    f"gradient for output dimension {dimension} is all zero"
+                )
+            gradients[dimension] = first
+
+    graph_state["resolved_target_position"] = resolved_position
+    return gradients, graph_state
+
+
+def _default_output_dimensions(d_model: int) -> list[int]:
+    dimensions = [0, d_model // 3, (2 * d_model) // 3, d_model - 1]
+    if len(set(dimensions)) != 4:
+        raise SmokeFailure(f"hidden size {d_model} cannot provide four dimensions")
+    return dimensions
+
+
+def _validate_gradient_set(gradients: dict[int, torch.Tensor], label: str) -> None:
+    dimensions = sorted(gradients)
+    for left_index, left in enumerate(dimensions):
+        for right in dimensions[left_index + 1 :]:
+            if torch.equal(gradients[left], gradients[right]):
+                raise SmokeFailure(
+                    f"{label}: output dimensions {left} and {right} have identical gradients"
+                )
+
+
+def run_gradient_microtest(
+    model: jlens.LensModel,
+    prompt: str,
+    *,
+    source_layer: int,
+    target_layer: int,
+    target_position: int | None,
+) -> dict[str, Any]:
+    untruncated_ids = model.tokenizer(prompt, return_tensors="pt").input_ids.to(
+        model.encode("x", max_length=1).device
+    )
+    seq_len = untruncated_ids.shape[1]
+    if not 32 <= seq_len <= 64:
+        raise SmokeFailure(
+            f"gradient prompt must tokenize to 32-64 tokens without truncation; got {seq_len}"
+        )
+    input_ids = model.encode(prompt, max_length=64)
+    if not torch.equal(input_ids, untruncated_ids):
+        raise SmokeFailure("gradient prompt tokenization changed in model.encode")
+    resolved_target = seq_len // 2 if target_position is None else target_position
+    dimensions = _default_output_dimensions(model.d_model)
+
+    runs: dict[str, dict[int, torch.Tensor]] = {}
+    graph_states: dict[str, Any] = {}
+    for label, batch_replication in (
+        ("batch1_repeat1", 1),
+        ("batch1_repeat2", 1),
+        ("batch2", 2),
+    ):
+        gradients, graph_state = _selected_activation_gradients(
+            model,
+            input_ids,
+            source_layer=source_layer,
+            target_layer=target_layer,
+            target_position=resolved_target,
+            output_dimensions=dimensions,
+            batch_replication=batch_replication,
+        )
+        _validate_gradient_set(gradients, label)
+        runs[label] = gradients
+        graph_states[label] = graph_state
+
+    comparisons = []
+    gradient_rows = []
+    for dimension in dimensions:
+        for label in runs:
+            gradient_rows.append(
+                {
+                    "run": label,
+                    "batch_replication": 2 if label == "batch2" else 1,
+                    "output_dimension": dimension,
+                    "statistics": gradient_statistics(runs[label][dimension]),
+                }
+            )
+        repeat_metrics = compare_gradients(
+            runs["batch1_repeat1"][dimension], runs["batch1_repeat2"][dimension]
+        )
+        batch_metrics = compare_gradients(
+            runs["batch1_repeat1"][dimension], runs["batch2"][dimension]
+        )
+        comparisons.append(
+            {
+                "output_dimension": dimension,
+                "repeat_comparison": repeat_metrics,
+                "batch1_vs_batch2": batch_metrics,
+            }
+        )
+        if repeat_metrics["relative_l2_error"] > REPEAT_RELATIVE_L2_LIMIT:
+            raise SmokeFailure(
+                f"gradient repeat instability for dimension {dimension}: "
+                f"relative L2={repeat_metrics['relative_l2_error']:.3e}"
+            )
+        if (
+            batch_metrics["relative_l2_error"] > BATCH_RELATIVE_L2_LIMIT
+            or batch_metrics["cosine_similarity"] < BATCH_COSINE_MINIMUM
+        ):
+            raise SmokeFailure(
+                f"batch=1 versus batch=2 gradient mismatch for dimension {dimension}: "
+                f"relative L2={batch_metrics['relative_l2_error']:.3e}, "
+                f"cosine={batch_metrics['cosine_similarity']:.6f}"
+            )
+
+    result = {
+        "prompt": prompt,
+        "token_ids": input_ids[0].tolist(),
+        "token_rows": _token_rows(model.tokenizer, input_ids),
+        "token_count": seq_len,
+        "source_layer": source_layer,
+        "target_layer": target_layer,
+        "target_position": graph_states["batch1_repeat1"][
+            "resolved_target_position"
+        ],
+        "output_dimensions": dimensions,
+        "graph_states": graph_states,
+        "gradients": gradient_rows,
+        "stability_comparisons": comparisons,
+        "thresholds": {
+            "repeat_relative_l2_limit": REPEAT_RELATIVE_L2_LIMIT,
+            "batch_relative_l2_limit": BATCH_RELATIVE_L2_LIMIT,
+            "batch_cosine_minimum": BATCH_COSINE_MINIMUM,
+        },
+    }
+    print(json.dumps({"event": "gradient_microtest", **result}, ensure_ascii=False))
+    return result
+
+
+def run_causality_check(
+    model: jlens.LensModel,
+    input_ids: torch.Tensor,
+    *,
+    source_layer: int,
+    target_layer: int,
+    output_dimension: int,
+) -> dict[str, Any]:
+    seq_len = input_ids.shape[1]
+    target_positions = sorted({seq_len // 3, seq_len // 2, (2 * seq_len) // 3})
+    rows = []
+    for target_position in target_positions:
+        gradients, _ = _selected_activation_gradients(
+            model,
+            input_ids,
+            source_layer=source_layer,
+            target_layer=target_layer,
+            target_position=target_position,
+            output_dimensions=[output_dimension],
+            batch_replication=1,
+        )
+        gradient = gradients[output_dimension]
+        position_norms = gradient.norm(dim=-1)
+        source_positions = sorted(
+            {
+                0,
+                target_position // 2,
+                target_position,
+                min(target_position + 1, seq_len - 1),
+                seq_len - 1,
+            }
+        )
+        samples = [
+            {
+                "source_position": source_position,
+                "relation": (
+                    "allowed_source_not_after_target"
+                    if source_position <= target_position
+                    else "forbidden_future_source"
+                ),
+                "gradient_norm": position_norms[source_position].item(),
+            }
+            for source_position in source_positions
+        ]
+        allowed = position_norms[: target_position + 1]
+        forbidden = position_norms[target_position + 1 :]
+        allowed_max = allowed.max().item()
+        forbidden_max = forbidden.max().item() if forbidden.numel() else 0.0
+        ratio = forbidden_max / max(allowed_max, torch.finfo(torch.float32).tiny)
+        row = {
+            "target_position": target_position,
+            "samples": samples,
+            "allowed_max_norm": allowed_max,
+            "forbidden_future_max_norm": forbidden_max,
+            "forbidden_to_allowed_ratio": ratio,
+        }
+        rows.append(row)
+        if allowed_max == 0.0:
+            raise SmokeFailure(
+                f"causality check target {target_position} has no allowed dependency"
+            )
+        if ratio > CAUSAL_FORBIDDEN_RATIO_LIMIT:
+            raise SmokeFailure(
+                f"causal direction failed at target {target_position}: future/allowed "
+                f"gradient ratio={ratio:.3e}"
+            )
+
+    result = {
+        "source_layer": source_layer,
+        "target_layer": target_layer,
+        "output_dimension": output_dimension,
+        "token_count": seq_len,
+        "checks": rows,
+        "forbidden_to_allowed_ratio_limit": CAUSAL_FORBIDDEN_RATIO_LIMIT,
+    }
+    print(json.dumps({"event": "causality_check", **result}, ensure_ascii=False))
+    return result
+
+
 def _validate_equivalence(metrics: dict[str, Any], case_name: str) -> None:
     if not metrics["shape_match"]:
         raise SmokeFailure(
@@ -364,8 +697,13 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=f"local HuggingFace model directory (or set {MODEL_PATH_ENV})",
     )
     parser.add_argument("--prompt", default=DEFAULT_PROMPT)
+    parser.add_argument("--gradient-prompt", default=DEFAULT_GRADIENT_PROMPT)
     parser.add_argument("--dtype", default="bfloat16")
     parser.add_argument("--device", default="cuda")
+    parser.add_argument("--source-layer", type=int)
+    parser.add_argument("--target-layer", type=int)
+    parser.add_argument("--target-position", type=int)
+    parser.add_argument("--seed", type=int, default=0)
     return parser.parse_args(argv)
 
 
@@ -375,6 +713,8 @@ def main(argv: list[str] | None = None) -> int:
     dtype = _dtype_from_name(args.dtype)
     device = torch.device(args.device)
     runtime = _validate_runtime(device, dtype)
+    torch.manual_seed(args.seed)
+    torch.cuda.manual_seed_all(args.seed)
     print(json.dumps({"event": "runtime", **runtime}, ensure_ascii=False))
     print(json.dumps({"event": "model_path", "path": str(model_path)}))
 
@@ -415,6 +755,44 @@ def main(argv: list[str] | None = None) -> int:
             {
                 "event": "wrapper_equivalence_complete",
                 "cases": len(comparisons),
+                "status": "passed",
+            }
+        )
+    )
+
+    target_layer = (
+        model.n_layers - 1 if args.target_layer is None else args.target_layer
+    )
+    source_layer = (
+        target_layer - 1 if args.source_layer is None else args.source_layer
+    )
+    if not 0 <= source_layer < target_layer < model.n_layers:
+        raise SmokeFailure(
+            "gradient layers must satisfy "
+            f"0 <= source_layer < target_layer < {model.n_layers}; got "
+            f"source={source_layer}, target={target_layer}"
+        )
+    gradient_result = run_gradient_microtest(
+        model,
+        args.gradient_prompt,
+        source_layer=source_layer,
+        target_layer=target_layer,
+        target_position=args.target_position,
+    )
+    gradient_ids = torch.tensor(
+        [gradient_result["token_ids"]], dtype=torch.long, device=model.input_device
+    )
+    run_causality_check(
+        model,
+        gradient_ids,
+        source_layer=source_layer,
+        target_layer=target_layer,
+        output_dimension=gradient_result["output_dimensions"][0],
+    )
+    print(
+        json.dumps(
+            {
+                "event": "gradient_and_causality_complete",
                 "status": "passed",
             }
         )
