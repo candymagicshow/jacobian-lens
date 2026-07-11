@@ -1,0 +1,50 @@
+Baseline commit: 581d398613e5602a5af361e1c34d3a92ea82ba8e
+Platform: Windows-10-10.0.26200-SP0
+
+Initial issue
+-------------
+The original uv.lock selected the CPU-only PyPI torch wheel on Windows.
+The project now selects PyTorch's explicit cu130 index only on win32 and pins
+torch to the upstream locked version, 2.12.0.
+
+Commands and results
+--------------------
+
+> python -m pip install --upgrade uv
+Successfully installed uv-0.11.28
+
+> uv lock
+Resolved 87 packages.
+Windows torch resolved to 2.12.0+cu130.
+
+> uv sync --python 3.11 --extra dev
+Resolved 87 packages and checked 60 packages.
+
+> uv --version
+uv 0.11.28 (ebf0f43d7 2026-07-07 x86_64-pc-windows-msvc)
+
+> uv run python --version
+Python 3.11.15
+
+> uv run python -c "<environment probe>"
+executable: D:\study\workPlaces\lab\J_space_research\jacobian-lens\.venv\Scripts\python.exe
+platform: Windows-10-10.0.26200-SP0
+torch: 2.12.0+cu130
+transformers: 5.9.0
+torch.version.cuda: 13.0
+cuda_available: True
+device_count: 1
+gpu: NVIDIA GeForce RTX 5080 Laptop GPU
+capability: (12, 0)
+bf16_supported: True
+cudnn: 92000
+
+> nvidia-smi --query-gpu=name,memory.total,driver_version,compute_cap --format=csv,noheader
+NVIDIA GeForce RTX 5080 Laptop GPU, 16303 MiB, 610.62, 12.0
+
+> uv run pytest -q -p no:cacheprovider
+................................                                         [100%]
+32 passed in 13.30s
+
+> uv run ruff check . --no-cache
+All checks passed!

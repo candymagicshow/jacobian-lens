@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
 dependencies = [
-    "torch",
+    "torch==2.12.0",
     "huggingface_hub",
     "transformers>=5.5",
     "numpy",
@@ -36,3 +36,16 @@ packages = ["jlens"]
 
 [tool.setuptools.package-data]
 jlens = ["data/*"]
+
+# PyPI publishes CPU-only PyTorch wheels for Windows. Pin only the Windows
+# torch build to PyTorch's CUDA 13.0 index; other platforms retain the normal
+# resolver behavior captured by uv.lock.
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cu130", marker = "sys_platform == 'win32'" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
