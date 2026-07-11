@@ -422,6 +422,56 @@ def render_prompt(tokenizer: Any, item: dict[str, Any], template_id: str) -> dic
     return {**prompt_core, "prompt_sha256": sha256_json(prompt_core)}
 
 
+def render_control_prompt(
+    tokenizer: Any,
+    item: dict[str, Any],
+    template_id: str,
+    control_type: str,
+    *,
+    replacement_b: str | None = None,
+    expected_relation: str | None = None,
+) -> dict[str, Any]:
+    """Render a source-prefix input control ending at its bridge position."""
+    template = TEMPLATES[template_id]
+    if control_type == "a_only":
+        body = item["A"] + template["bridge"]
+    elif control_type == "b_only":
+        body = item["B"] + template["bridge"]
+    else:
+        if control_type == "source_pair":
+            a_text, b_text = item["A"], item["B"]
+        elif control_type == "reversed_pair":
+            a_text, b_text = item["B"], item["A"]
+        elif control_type in {"mismatched_pair", "same_a_relation_flip"}:
+            if replacement_b is None:
+                raise ValueError(f"{control_type} requires replacement_b")
+            a_text, b_text = item["A"], replacement_b
+        else:
+            raise ValueError(f"unknown input control: {control_type}")
+        body = a_text + template["between_a_b"] + b_text + template["bridge"]
+    raw_prompt = template["prefix"] + body
+    token_ids = tokenizer(raw_prompt, add_special_tokens=False).input_ids
+    if not token_ids:
+        raise ValueError("control prompt tokenization is empty")
+    control_core = {
+        "control_id": (
+            f"{item['item_id']}-{template_id}-{control_type}"
+            + (f"-{expected_relation}" if expected_relation else "")
+        ),
+        "item_id": item["item_id"],
+        "template_id": template_id,
+        "control_type": control_type,
+        "raw_prompt": raw_prompt,
+        "token_ids": list(token_ids),
+        "decoded_fragments": [decode_token(tokenizer, token_id) for token_id in token_ids],
+        "readout_position": len(token_ids) - 1,
+        "original_relation": item["relation_id"],
+        "expected_relation": expected_relation or item["relation_id"],
+        "replacement_b": replacement_b,
+    }
+    return {**control_core, "control_sha256": sha256_json(control_core)}
+
+
 def build_prompt_manifest(
     tokenizer: Any,
     tokenizer_sha256: str,

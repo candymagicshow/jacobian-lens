@@ -13,6 +13,7 @@ from experiments.relation_readout_utils import (
     build_relation_items,
     macro_f1,
     relation_bootstrap,
+    render_control_prompt,
     score_relation_logits,
     sha256_json,
     validate_frozen_relation_data,
@@ -145,3 +146,26 @@ def test_no_overlap_checks_raw_tokens_and_eight_grams(frozen_data):
             [prompt],
             [{"raw": prompt["raw_prompt"], "token_ids": prompt["token_ids"]}],
         )
+
+
+def test_control_prompt_generation_and_reversal(frozen_data):
+    tokenizer, benchmark, _, _ = frozen_data
+    item = benchmark["items"][0]
+    source = render_control_prompt(tokenizer, item, "T1", "source_pair")
+    reverse = render_control_prompt(tokenizer, item, "T1", "reversed_pair")
+    a_only = render_control_prompt(tokenizer, item, "T1", "a_only")
+    mismatch = render_control_prompt(
+        tokenizer,
+        item,
+        "T1",
+        "mismatched_pair",
+        replacement_b="walked",
+    )
+    assert "cat" in source["raw_prompt"] and "cats" in source["raw_prompt"]
+    assert "cats : cat" in reverse["raw_prompt"]
+    assert "cats" not in a_only["raw_prompt"]
+    assert "walked" in mismatch["raw_prompt"]
+    assert all(
+        control["readout_position"] == len(control["token_ids"]) - 1
+        for control in (source, reverse, a_only, mismatch)
+    )
