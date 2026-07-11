@@ -27,6 +27,10 @@ VARIANTS = [
     "matched_random",
     "final_model",
 ]
+NEXT_TOKEN_INTERPRETATION = (
+    "read residual after source token; logits predict the token immediately following "
+    "that position"
+)
 
 
 def sha256_json(value: Any) -> str:
@@ -34,6 +38,17 @@ def sha256_json(value: Any) -> str:
         value, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
+
+
+def activation_at_source_position(
+    activations: torch.Tensor, source_position: int
+) -> torch.Tensor:
+    """Select residual at token t; unembedding it is interpreted as predicting t+1."""
+    if activations.ndim != 3 or activations.shape[0] != 1:
+        raise ValueError("expected activation shape [1, sequence, hidden]")
+    if source_position < 0 or source_position >= activations.shape[1]:
+        raise ValueError("source position out of activation range")
+    return activations[0, source_position]
 
 
 def alias_token_policy(tokenizer: Any, aliases: Sequence[str]) -> dict[str, Any]:
@@ -462,6 +477,10 @@ def validate_frozen_evaluations(
             raise ValueError(f"source position out of range for {item['evaluation_id']}")
         if token_ids[item["source_position"]] != item["source_token_id"]:
             raise ValueError(f"source token mismatch for {item['evaluation_id']}")
+        if item.get("next_token_interpretation") != NEXT_TOKEN_INTERPRETATION:
+            raise ValueError(
+                f"next-token interpretation mismatch for {item['evaluation_id']}"
+            )
         if item["primary_eligible"] and not item["accepted_token_ids"]:
             raise ValueError(f"eligible item has no target IDs: {item['evaluation_id']}")
         if not item["primary_eligible"] and item["accepted_token_ids"]:

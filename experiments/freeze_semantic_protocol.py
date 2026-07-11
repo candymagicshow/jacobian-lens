@@ -12,6 +12,7 @@ from typing import Any
 from experiments.multiprompt_utils import file_sha256
 from experiments.semantic_eval_utils import (
     CONTROL_SEEDS,
+    NEXT_TOKEN_INTERPRETATION,
     alias_token_policy,
     sha256_json,
 )
@@ -144,10 +145,7 @@ def freeze_protocol(
                         "source_position": position,
                         "source_token_id": token_ids[position],
                         "source_token_fragment": fragments[position],
-                        "next_token_interpretation": (
-                            "read residual after source token; logits predict the token "
-                            "immediately following that position"
-                        ),
+                        "next_token_interpretation": NEXT_TOKEN_INTERPRETATION,
                         "target_concept": intermediate,
                         "target_aliases": aliases,
                         "alias_tokenization": token_policy["candidates"],

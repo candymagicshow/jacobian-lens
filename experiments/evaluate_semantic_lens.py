@@ -19,6 +19,7 @@ from experiments.compute_single_jacobian import RunLog, _load_model
 from experiments.semantic_eval_utils import (
     CONTROL_SEEDS,
     VARIANTS,
+    activation_at_source_position,
     apply_controls,
     column_permutation,
     exact_fixed_token_sets,
@@ -157,7 +158,9 @@ def evaluate_lens(
             ):
                 model.forward(input_ids)
                 activations = {
-                    layer: recorder.activations[layer].detach()[0, position].float()
+                    layer: activation_at_source_position(
+                        recorder.activations[layer].detach(), position
+                    ).float()
                     for layer in [12, 24, 34, 35]
                 }
             for layer in lens.source_layers:

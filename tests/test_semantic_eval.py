@@ -6,6 +6,8 @@ import torch
 
 from experiments.semantic_eval_utils import (
     CONTROL_SEEDS,
+    NEXT_TOKEN_INTERPRETATION,
+    activation_at_source_position,
     aggregate_records,
     alias_token_policy,
     apply_controls,
@@ -41,6 +43,16 @@ def test_known_target_rank_aliases_hits_and_distractor_margin():
     assert not result["hit_at_1"]
     assert result["hit_at_5"]
     assert result["target_vs_distractor_margin"] == 2.0
+
+
+def test_source_position_t_selects_residual_for_next_token_readout():
+    activations = torch.arange(24).reshape(1, 3, 8)
+    assert torch.equal(activation_at_source_position(activations, 1), activations[0, 1])
+    assert not torch.equal(
+        activation_at_source_position(activations, 1), activations[0, 2]
+    )
+    with pytest.raises(ValueError, match="range"):
+        activation_at_source_position(activations, 3)
 
 
 def test_stable_topk_uses_token_id_for_ties():
@@ -129,6 +141,7 @@ def test_frozen_manifest_position_token_and_provenance_rejection(tmp_path):
         "source_token_id": token_ids[1],
         "accepted_token_ids": [1],
         "primary_eligible": True,
+        "next_token_interpretation": NEXT_TOKEN_INTERPRETATION,
     }
     metric_definitions = {"rank": "one-based"}
     protocol = {
@@ -156,6 +169,12 @@ def test_frozen_manifest_position_token_and_provenance_rejection(tmp_path):
     path.write_text(json.dumps(manifest), encoding="utf-8")
     with pytest.raises(ValueError, match="tokenizer fingerprint"):
         validate_frozen_evaluations(path, tokenizer, tokenizer_sha256="b" * 64)
+
+    wrong = json.loads(json.dumps(manifest))
+    wrong["items"][0]["next_token_interpretation"] = "read activation at t+1"
+    path.write_text(json.dumps(wrong), encoding="utf-8")
+    with pytest.raises(ValueError, match="next-token interpretation"):
+        validate_frozen_evaluations(path, tokenizer, tokenizer_sha256="a" * 64)
 
     wrong = json.loads(json.dumps(manifest))
     wrong["items"][0]["token_ids"][0] = -1
