@@ -1,0 +1,1 @@
+{"event": "directional_diagnostic_stopped", "classification": "INCONCLUSIVE — BEHAVIOR PREREQUISITE NOT MET", "reason": "No frozen candidate reached 80% development behavior accuracy; the best candidate also failed the 80% held-out evaluation gate.", "representations_computed": false, "causal_interventions_run": false}

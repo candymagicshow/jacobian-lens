@@ -1,0 +1,142 @@
+{
+  "schema_version": 1,
+  "research_question": "whether full-analogy solving forms and reuses a direction-sensitive, role-bound relation representation",
+  "representations_are_equal_status": true,
+  "probe_success_is_not_causal_evidence": true,
+  "primary_template": null,
+  "secondary_templates": [],
+  "activation_status": "not_activated_behavior_gate_failed",
+  "primary_layer": 34,
+  "primary_positions": [
+    "P_source",
+    "P_bridge"
+  ],
+  "secondary_layers": [
+    12,
+    24
+  ],
+  "secondary_positions": [
+    "P_receiver",
+    "P_apply"
+  ],
+  "all_layers": [
+    12,
+    24,
+    34
+  ],
+  "all_positions": [
+    "P_source",
+    "P_bridge",
+    "P_receiver",
+    "P_apply"
+  ],
+  "representations": [
+    "raw_residual",
+    "j_space",
+    "vanilla_logits",
+    "final_logits",
+    "ordered_ab_embeddings",
+    "unordered_ab_embedding",
+    "b_only_embedding",
+    "position_template_metadata",
+    "matched_random_projection"
+  ],
+  "class_order": {
+    "family": [
+      "plural",
+      "past",
+      "gerund",
+      "comparative",
+      "superlative",
+      "antonym"
+    ],
+    "conditional_direction": [
+      "forward",
+      "reverse"
+    ],
+    "joint": [
+      "plural:forward",
+      "plural:reverse",
+      "past:forward",
+      "past:reverse",
+      "gerund:forward",
+      "gerund:reverse",
+      "comparative:forward",
+      "comparative:reverse",
+      "superlative:forward",
+      "superlative:reverse",
+      "antonym:symmetric"
+    ],
+    "antonym_direction_treatment": "symmetric control excluded from conditional direction"
+  },
+  "classifier": "multiclass ridge least-squares linear classifier",
+  "normalization": "feature mean/std learned only from outer-training data",
+  "regularization_grid": [
+    0.0001,
+    0.001,
+    0.01,
+    0.1,
+    1.0,
+    10.0,
+    100.0
+  ],
+  "seeds": [
+    20260712,
+    20260713,
+    20260714
+  ],
+  "outer_split": "four leave-lexeme-family-out folds; orientation pairs, source lexemes, and receiver lexemes stay within one fold",
+  "nested_validation": "for outer fold k, validation fold is (k+1) mod 4 and remaining two folds are fit data; refit on all three outer-training folds",
+  "held_out_template": "train on two active templates and test the third",
+  "cross_position_transfer": [
+    [
+      "P_bridge",
+      "P_receiver"
+    ],
+    [
+      "P_bridge",
+      "P_apply"
+    ],
+    [
+      "P_source",
+      "P_bridge"
+    ],
+    [
+      "P_apply",
+      "P_bridge"
+    ]
+  ],
+  "bootstrap_samples": 10000,
+  "bootstrap_seed": 4040,
+  "matrix_control_seeds": {
+    "row_permutation": {
+      "12": 1012,
+      "24": 1024,
+      "34": 1034
+    },
+    "column_permutation": {
+      "12": 2012,
+      "24": 2024,
+      "34": 2034
+    },
+    "matched_random": {
+      "12": 3012,
+      "24": 3024,
+      "34": 3034
+    },
+    "paired_bootstrap": 4040
+  },
+  "factorial_interaction": "score(AB)-score(AB')-score(A'B)+score(A'B') using matched-length prompts and the frozen primary-template direction decoder",
+  "definition_sha256": "4e55ce301e0e46675b8c66dd609f26fba47801d8475f15aa65ba3de7c45734d1",
+  "activation_blocker": {
+    "classification": "INCONCLUSIVE — BEHAVIOR PREREQUISITE NOT MET",
+    "behavior_gate_passed": false,
+    "threshold": 0.8,
+    "best_development_template": "C1",
+    "selected_primary_template": null,
+    "best_development_accuracy": 0.59375,
+    "held_out_evaluation_accuracy": 0.4635416666666667,
+    "representation_extraction_authorized": false,
+    "causal_experiment_authorized": false
+  }
+}
