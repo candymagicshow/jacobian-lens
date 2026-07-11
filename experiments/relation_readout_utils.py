@@ -749,6 +749,31 @@ def pearson_correlation(left: Sequence[float], right: Sequence[float]) -> float:
     return float(np.corrcoef(left_array, right_array)[0, 1])
 
 
+def suffix_independence_errors(
+    left_residual: torch.Tensor,
+    right_residual: torch.Tensor,
+    left_logits: torch.Tensor,
+    right_logits: torch.Tensor,
+    left_relation_score: float,
+    right_relation_score: float,
+) -> dict[str, float]:
+    if left_residual.shape != right_residual.shape:
+        raise ValueError("suffix residual shapes differ")
+    if left_logits.shape != right_logits.shape:
+        raise ValueError("suffix logit shapes differ")
+    return {
+        "residual_max_absolute_error": float(
+            (left_residual.float() - right_residual.float()).abs().max()
+        ),
+        "jlens_logits_max_absolute_error": float(
+            (left_logits.float() - right_logits.float()).abs().max()
+        ),
+        "relation_score_absolute_error": abs(
+            float(left_relation_score) - float(right_relation_score)
+        ),
+    }
+
+
 def relation_bootstrap(
     candidate: Sequence[float], baseline: Sequence[float], *, seed_key: str
 ) -> dict[str, float]:

@@ -35,6 +35,7 @@ from experiments.relation_readout_utils import (
     render_control_prompt,
     score_relation_logits,
     statistics_mean,
+    suffix_independence_errors,
     validate_frozen_relation_data,
 )
 from experiments.semantic_eval_utils import (
@@ -499,17 +500,25 @@ def _suffix_independence(
         right: torch.Tensor,
         relation_id: str,
     ) -> None:
-        residual_max = float((left.float() - right.float()).abs().max())
         left_logits = _transport_logits(model, lens.jacobians[layer], left)
         right_logits = _transport_logits(model, lens.jacobians[layer], right)
-        logit_max = float((left_logits - right_logits).abs().max())
         left_score = score_relation_logits(left_logits, relation_id, alias_ids)[
             "correct_relation_score"
         ]
         right_score = score_relation_logits(right_logits, relation_id, alias_ids)[
             "correct_relation_score"
         ]
-        score_abs = abs(left_score - right_score)
+        errors = suffix_independence_errors(
+            left,
+            right,
+            left_logits,
+            right_logits,
+            left_score,
+            right_score,
+        )
+        residual_max = errors["residual_max_absolute_error"]
+        logit_max = errors["jlens_logits_max_absolute_error"]
+        score_abs = errors["relation_score_absolute_error"]
         passed = (
             residual_max <= RESIDUAL_ATOL
             and logit_max <= LOGIT_ATOL
@@ -1240,9 +1249,27 @@ def _classify(
     antonym_delta = input_diagnostics["reversal"]["symmetric_relations"]["antonym"][
         "paired_mean_difference"
     ]
-    reversal_pattern = statistics_mean(asymmetric_deltas) > abs(antonym_delta)
+    asymmetric_positive_count = sum(delta > 0 for delta in asymmetric_deltas)
+    reversal_pattern = (
+        statistics_mean(asymmetric_deltas) > 0
+        and asymmetric_positive_count >= 4
+        and statistics_mean(asymmetric_deltas) > abs(antonym_delta)
+    )
     same_a = input_diagnostics["same_a_relation_flip"]
-    same_a_switch = same_a["expected_relation_accuracy"] > 1 / len(RELATION_IDS)
+    flip_by_relation = same_a["by_expected_relation"]
+
+    def flip_family_passes(relation_ids: tuple[str, ...]) -> bool:
+        return all(
+            flip_by_relation[relation_id]["accuracy"] > 1 / len(RELATION_IDS)
+            and flip_by_relation[relation_id]["switch_success_rate"] > 0
+            for relation_id in relation_ids
+        )
+
+    verb_flip_passes = flip_family_passes(("past", "gerund"))
+    adjective_flip_passes = flip_family_passes(
+        ("comparative", "superlative", "antonym")
+    )
+    same_a_switch = verb_flip_passes and adjective_flip_passes
     template_separation = sum(
         all(
             row["ci95_low"] > 0
@@ -1262,8 +1289,15 @@ def _classify(
         "at_least_four_positive_relation_families": len(positive_relations) >= 4,
         "signal_at_bridge_or_earlier": destructive_separation,
         "same_a_flip_above_six_way_chance": same_a_switch,
+        "verb_same_a_flip_passed": verb_flip_passes,
+        "adjective_same_a_flip_passed": adjective_flip_passes,
         "a_only_and_b_only_do_not_explain_main_score": a_b_not_explanatory,
         "asymmetric_vs_antonym_reversal_pattern": reversal_pattern,
+        "asymmetric_reversal_positive_relation_count": asymmetric_positive_count,
+        "mean_asymmetric_forward_minus_reversed_score": statistics_mean(
+            asymmetric_deltas
+        ),
+        "antonym_forward_minus_reversed_score": antonym_delta,
         "all_shard_margin_directions_consistent": shard_sensitivity[
             "all_margin_directions_consistent"
         ],
@@ -1274,6 +1308,8 @@ def _classify(
         not checks["suffix_independence_passed"]
         or not destructive_separation
         or not same_a_switch
+        or not a_b_not_explanatory
+        or not reversal_pattern
     )
     go = all(
         (

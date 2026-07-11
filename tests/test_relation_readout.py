@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from experiments.evaluate_relation_readout import _classify, _summarize_main
 from experiments.relation_readout_utils import (
     RELATION_IDS,
     TEMPLATE_IDS,
@@ -16,6 +17,7 @@ from experiments.relation_readout_utils import (
     render_control_prompt,
     score_relation_logits,
     sha256_json,
+    suffix_independence_errors,
     validate_frozen_relation_data,
     validate_no_overlap,
 )
@@ -173,3 +175,144 @@ def test_control_prompt_generation_and_reversal(frozen_data):
         control["readout_position"] == len(control["token_ids"]) - 1
         for control in (source, reverse, a_only, mismatch)
     )
+    verb_item = next(item for item in benchmark["items"] if item["relation_id"] == "past")
+    adjective_item = next(
+        item for item in benchmark["items"] if item["relation_id"] == "comparative"
+    )
+    assert {flip["relation_id"] for flip in verb_item["same_a_relation_flips"]} == {
+        "gerund"
+    }
+    assert {
+        flip["relation_id"] for flip in adjective_item["same_a_relation_flips"]
+    } == {"superlative", "antonym"}
+
+
+def test_suffix_independence_error_calculation():
+    residual = torch.tensor([1.0, 2.0])
+    logits = torch.tensor([3.0, 4.0, 5.0])
+    exact = suffix_independence_errors(residual, residual, logits, logits, 2.0, 2.0)
+    assert exact == {
+        "residual_max_absolute_error": 0.0,
+        "jlens_logits_max_absolute_error": 0.0,
+        "relation_score_absolute_error": 0.0,
+    }
+    changed = suffix_independence_errors(
+        residual, residual + 0.25, logits, logits + 0.5, 2.0, 2.75
+    )
+    assert changed["residual_max_absolute_error"] == 0.25
+    assert changed["jlens_logits_max_absolute_error"] == 0.5
+    assert changed["relation_score_absolute_error"] == 0.75
+
+
+def _synthetic_readout_row(item_id, relation_id, behavior_correct):
+    return {
+        "lens_id": "semantic-100",
+        "source_layer": 34,
+        "position": "P_bridge",
+        "variant": "jacobian",
+        "prompt_id": item_id + "-T1",
+        "item_id": item_id,
+        "relation_id": relation_id,
+        "template_id": "T1",
+        "behavior_correct": behavior_correct,
+        "six_way_correct": True,
+        "predicted_relation": relation_id,
+        "relation_reciprocal_rank": 0.5,
+        "minimum_relation_rank": 2,
+        "relation_margin": 1.0,
+        "correct_relation_score": 3.0,
+        "relation_hit_at_10": True,
+        "answer_token_logit": 2.0,
+        "nan_count": 0,
+        "inf_count": 0,
+    }
+
+
+def test_all_and_behavior_correct_subsets_are_both_retained():
+    rows = [
+        _synthetic_readout_row("plural-001", "plural", True),
+        _synthetic_readout_row("past-001", "past", False),
+    ]
+    summaries = _summarize_main(rows)
+    overall = [row for row in summaries if row["group_type"] == "overall"]
+    assert {row["subset"] for row in overall} == {
+        "all",
+        "behavior_correct",
+        "behavior_incorrect",
+    }
+    assert next(row for row in overall if row["subset"] == "all")["n_records"] == 2
+
+
+def _decision_inputs():
+    bootstrap = []
+    for baseline in ("row_permuted", "column_permuted", "matched_random"):
+        bootstrap.append(
+            {
+                "primary_comparison": True,
+                "group_type": "overall",
+                "group": "overall",
+                "metric": "relation_margin",
+                "baseline": baseline,
+                "ci95_low": 0.1,
+            }
+        )
+        for template_id in TEMPLATE_IDS:
+            bootstrap.append(
+                {
+                    "primary_comparison": True,
+                    "group_type": "template",
+                    "group": template_id,
+                    "metric": "relation_margin",
+                    "baseline": baseline,
+                    "ci95_low": 0.1,
+                }
+            )
+    margin_intervals = [
+        {"relation_id": relation_id, "ci95_low": 0.1 if index < 4 else -0.1}
+        for index, relation_id in enumerate(RELATION_IDS)
+    ]
+    flips = {
+        relation_id: {"accuracy": 0.5, "switch_success_rate": 0.25}
+        for relation_id in ("past", "gerund", "comparative", "superlative", "antonym")
+    }
+    input_diagnostics = {
+        "paired_comparisons": [
+            {"control_type": control, "group": "overall", "ci95_low": 0.1}
+            for control in ("a_only", "b_only")
+        ],
+        "same_a_relation_flip": {"by_expected_relation": flips},
+        "reversal": {
+            "asymmetric_relations": {
+                relation_id: {"paired_mean_difference": 0.5}
+                for relation_id in RELATION_IDS
+                if relation_id != "antonym"
+            },
+            "symmetric_relations": {"antonym": {"paired_mean_difference": 0.1}},
+        },
+    }
+    return bootstrap, margin_intervals, input_diagnostics
+
+
+def test_go_rule_requires_both_same_a_families_and_reversal_pattern():
+    bootstrap, margins, controls = _decision_inputs()
+    result = _classify(
+        bootstrap,
+        margins,
+        controls,
+        {"all_margin_directions_consistent": True},
+        {"status": "passed"},
+    )
+    assert result["classification"] == "GO TO CAUSAL PILOT"
+
+    confounded = copy.deepcopy(controls)
+    confounded["same_a_relation_flip"]["by_expected_relation"]["gerund"][
+        "switch_success_rate"
+    ] = 0.0
+    result = _classify(
+        bootstrap,
+        margins,
+        confounded,
+        {"all_margin_directions_consistent": True},
+        {"status": "passed"},
+    )
+    assert result["classification"] == "NO-GO / CONFOUND"
