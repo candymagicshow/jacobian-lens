@@ -8,13 +8,19 @@ stages add small, selected-dimension activation-gradient checks only.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import hashlib
 import json
 import os
 import platform
+import subprocess
 import sys
+import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import psutil
 import torch
 import torch.nn.functional as F
 import transformers
@@ -33,6 +39,7 @@ PROMPT_CASES = (
     ("cjk", "语言模型可以理解中文，也可以読む日本語。"),
 )
 MODEL_PATH_ENV = "QWEN4B_MODEL_PATH"
+DEFAULT_MANIFEST_PATH = Path("artifacts/manifests/qwen4b_smoke.json")
 REPEAT_RELATIVE_L2_LIMIT = 1e-5
 BATCH_RELATIVE_L2_LIMIT = 2e-2
 BATCH_COSINE_MINIMUM = 0.999
@@ -41,6 +48,38 @@ CAUSAL_FORBIDDEN_RATIO_LIMIT = 1e-5
 
 class SmokeFailure(RuntimeError):
     """A required smoke-test invariant failed."""
+
+
+class TelemetryRecorder:
+    """Collect wall-clock, process RSS, and CUDA peak memory for named steps."""
+
+    def __init__(self) -> None:
+        self.records: list[dict[str, Any]] = []
+        self._process = psutil.Process()
+
+    @contextlib.contextmanager
+    def measure(self, step: str, **metadata: Any):
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+        rss_before = self._process.memory_info().rss
+        started = time.perf_counter()
+        try:
+            yield
+        finally:
+            torch.cuda.synchronize()
+            rss_after = self._process.memory_info().rss
+            record = {
+                "step": step,
+                "wall_clock_seconds": time.perf_counter() - started,
+                "cuda_max_memory_allocated_bytes": torch.cuda.max_memory_allocated(),
+                "cuda_max_memory_reserved_bytes": torch.cuda.max_memory_reserved(),
+                "cpu_rss_before_bytes": rss_before,
+                "cpu_rss_after_bytes": rss_after,
+                "cpu_rss_delta_bytes": rss_after - rss_before,
+                **metadata,
+            }
+            self.records.append(record)
+            print(json.dumps({"event": "telemetry", **record}, ensure_ascii=False))
 
 
 def _jsonable_config(config: Any) -> dict[str, Any]:
@@ -375,6 +414,8 @@ def run_gradient_microtest(
     source_layer: int,
     target_layer: int,
     target_position: int | None,
+    telemetry: TelemetryRecorder,
+    dtype_name: str,
 ) -> dict[str, Any]:
     untruncated_ids = model.tokenizer(prompt, return_tensors="pt").input_ids.to(
         model.encode("x", max_length=1).device
@@ -397,15 +438,26 @@ def run_gradient_microtest(
         ("batch1_repeat2", 1),
         ("batch2", 2),
     ):
-        gradients, graph_state = _selected_activation_gradients(
-            model,
-            input_ids,
+        with telemetry.measure(
+            "gradient_microtest",
+            run=label,
+            prompt_token_count=seq_len,
+            dtype=dtype_name,
+            batch_replication=batch_replication,
             source_layer=source_layer,
             target_layer=target_layer,
             target_position=resolved_target,
             output_dimensions=dimensions,
-            batch_replication=batch_replication,
-        )
+        ):
+            gradients, graph_state = _selected_activation_gradients(
+                model,
+                input_ids,
+                source_layer=source_layer,
+                target_layer=target_layer,
+                target_position=resolved_target,
+                output_dimensions=dimensions,
+                batch_replication=batch_replication,
+            )
         _validate_gradient_set(gradients, label)
         runs[label] = gradients
         graph_states[label] = graph_state
@@ -481,20 +533,37 @@ def run_causality_check(
     source_layer: int,
     target_layer: int,
     output_dimension: int,
+    telemetry: TelemetryRecorder | None = None,
+    dtype_name: str | None = None,
 ) -> dict[str, Any]:
     seq_len = input_ids.shape[1]
     target_positions = sorted({seq_len // 3, seq_len // 2, (2 * seq_len) // 3})
     rows = []
     for target_position in target_positions:
-        gradients, _ = _selected_activation_gradients(
-            model,
-            input_ids,
-            source_layer=source_layer,
-            target_layer=target_layer,
-            target_position=target_position,
-            output_dimensions=[output_dimension],
-            batch_replication=1,
+        measurement = (
+            telemetry.measure(
+                "causality_check",
+                prompt_token_count=seq_len,
+                dtype=dtype_name,
+                batch_replication=1,
+                source_layer=source_layer,
+                target_layer=target_layer,
+                target_position=target_position,
+                output_dimensions=[output_dimension],
+            )
+            if telemetry is not None
+            else contextlib.nullcontext()
         )
+        with measurement:
+            gradients, _ = _selected_activation_gradients(
+                model,
+                input_ids,
+                source_layer=source_layer,
+                target_layer=target_layer,
+                target_position=target_position,
+                output_dimensions=[output_dimension],
+                batch_replication=1,
+            )
         gradient = gradients[output_dimension]
         position_norms = gradient.norm(dim=-1)
         source_positions = sorted(
@@ -583,6 +652,50 @@ def _validate_equivalence(metrics: dict[str, Any], case_name: str) -> None:
         )
 
 
+def summarize_bos_control(
+    comparisons: list[dict[str, Any]],
+    *,
+    tokenizer_bos_token_id: int | None,
+    config_bos_token_id: int | None,
+) -> dict[str, Any]:
+    by_case: dict[str, dict[bool, list[int]]] = {}
+    for comparison in comparisons:
+        by_case.setdefault(comparison["case"], {})[comparison["force_bos"]] = (
+            comparison["token_ids"]
+        )
+    case_results = []
+    for case, variants in sorted(by_case.items()):
+        if set(variants) != {False, True}:
+            raise SmokeFailure(f"BOS control is missing an on/off variant for {case}")
+        case_results.append(
+            {
+                "case": case,
+                "token_ids_changed": variants[False] != variants[True],
+                "without_bos_prefix": variants[False][:3],
+                "with_bos_prefix": variants[True][:3],
+            }
+        )
+    any_effective = any(row["token_ids_changed"] for row in case_results)
+    if tokenizer_bos_token_id is None:
+        status = "unsupported_tokenizer_has_no_bos_token_id"
+    elif not any_effective:
+        raise SmokeFailure(
+            "force_bos had no tokenization effect even though tokenizer.bos_token_id "
+            f"is {tokenizer_bos_token_id}"
+        )
+    else:
+        status = "effective"
+    result = {
+        "status": status,
+        "tokenizer_bos_token_id": tokenizer_bos_token_id,
+        "config_bos_token_id": config_bos_token_id,
+        "any_tokenization_effect": any_effective,
+        "cases": case_results,
+    }
+    print(json.dumps({"event": "bos_control", **result}, ensure_ascii=False))
+    return result
+
+
 def _load_tokenizer(model_path: Path, force_bos: bool) -> Any:
     tokenizer = transformers.AutoTokenizer.from_pretrained(
         model_path,
@@ -601,6 +714,8 @@ def _equivalence_case(
     prompt: str,
     case_name: str,
     force_bos: bool,
+    telemetry: TelemetryRecorder,
+    dtype_name: str,
 ) -> dict[str, Any]:
     tokenizer = _load_tokenizer(model_path, force_bos)
     model = jlens.from_hf(
@@ -620,13 +735,23 @@ def _equivalence_case(
             ensure_ascii=False,
         )
     )
-
-    reference = hf_model(input_ids=input_ids, use_cache=False).logits
     final_layer = model.n_layers - 1
-    with jlens.ActivationRecorder(model.layers, at=[final_layer]) as recorder:
-        model.forward(input_ids)
-    candidate = model.unembed(recorder.activations[final_layer])
-    metrics = compare_logits(reference, candidate)
+    with telemetry.measure(
+        "wrapper_equivalence",
+        case=case_name,
+        force_bos=force_bos,
+        prompt_token_count=input_ids.shape[1],
+        dtype=dtype_name,
+        batch_replication=1,
+        source_layer=final_layer,
+        target_layer=final_layer,
+        target_position="all",
+    ):
+        reference = hf_model(input_ids=input_ids, use_cache=False).logits
+        with jlens.ActivationRecorder(model.layers, at=[final_layer]) as recorder:
+            model.forward(input_ids)
+        candidate = model.unembed(recorder.activations[final_layer])
+        metrics = compare_logits(reference, candidate)
     result = {
         "case": case_name,
         "force_bos": force_bos,
@@ -690,6 +815,108 @@ def _model_metadata(
     }
 
 
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(8 * 1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _fingerprint_files(model_path: Path, files: list[Path]) -> dict[str, Any]:
+    entries = []
+    aggregate = hashlib.sha256()
+    for path in sorted(set(files)):
+        relative = path.relative_to(model_path).as_posix()
+        size = path.stat().st_size
+        file_hash = _sha256_file(path)
+        entries.append({"path": relative, "size_bytes": size, "sha256": file_hash})
+        aggregate.update(relative.encode("utf-8"))
+        aggregate.update(b"\0")
+        aggregate.update(str(size).encode("ascii"))
+        aggregate.update(b"\0")
+        aggregate.update(file_hash.encode("ascii"))
+        aggregate.update(b"\n")
+    return {"sha256": aggregate.hexdigest(), "files": entries}
+
+
+def _model_fingerprints(model_path: Path) -> dict[str, Any]:
+    if list(model_path.rglob("*.gguf")):
+        raise SmokeFailure("GGUF files are not permitted for this baseline")
+    weights = [
+        *model_path.glob("*.safetensors"),
+        *model_path.glob("pytorch_model*.bin"),
+    ]
+    if not weights:
+        raise SmokeFailure("no HuggingFace safetensors or pytorch_model*.bin weights found")
+    model_control = [
+        path
+        for name in (
+            "config.json",
+            "generation_config.json",
+            "model.safetensors.index.json",
+            "pytorch_model.bin.index.json",
+        )
+        if (path := model_path / name).is_file()
+    ]
+    tokenizer_files = [
+        path
+        for path in model_path.iterdir()
+        if path.is_file()
+        and (
+            path.name.startswith("tokenizer")
+            or path.name.startswith("vocab")
+            or path.name.startswith("merges")
+            or path.name in {"special_tokens_map.json", "added_tokens.json"}
+        )
+    ]
+    revision = None
+    if model_path.parent.name == "snapshots" and len(model_path.name) == 40:
+        revision = model_path.name
+    return {
+        "detected_snapshot_revision": revision,
+        "model": _fingerprint_files(model_path, [*model_control, *weights]),
+        "tokenizer": _fingerprint_files(model_path, tokenizer_files),
+    }
+
+
+def _git_state() -> dict[str, Any]:
+    repo = Path(__file__).resolve().parents[1]
+
+    def git(*args: str) -> str:
+        completed = subprocess.run(
+            ["git", *args],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return completed.stdout.strip()
+
+    status = git("status", "--porcelain=v1", "--untracked-files=all")
+    return {
+        "commit": git("rev-parse", "HEAD"),
+        "branch": git("branch", "--show-current"),
+        "diff_status": status.splitlines() if status else [],
+        "clean": not status,
+    }
+
+
+def _write_manifest(path: Path, manifest: dict[str, Any]) -> None:
+    path = path.expanduser().resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + f".tmp.{os.getpid()}")
+    temporary.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    os.replace(temporary, path)
+    print(
+        json.dumps(
+            {"event": "manifest_written", "path": str(path)}, ensure_ascii=False
+        )
+    )
+
+
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -704,6 +931,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--target-layer", type=int)
     parser.add_argument("--target-position", type=int)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--manifest-path", type=Path, default=DEFAULT_MANIFEST_PATH
+    )
     return parser.parse_args(argv)
 
 
@@ -713,24 +943,44 @@ def main(argv: list[str] | None = None) -> int:
     dtype = _dtype_from_name(args.dtype)
     device = torch.device(args.device)
     runtime = _validate_runtime(device, dtype)
+    telemetry = TelemetryRecorder()
     torch.manual_seed(args.seed)
     torch.cuda.manual_seed_all(args.seed)
     print(json.dumps({"event": "runtime", **runtime}, ensure_ascii=False))
     print(json.dumps({"event": "model_path", "path": str(model_path)}))
 
-    config = transformers.AutoConfig.from_pretrained(
-        model_path,
-        local_files_only=True,
-        trust_remote_code=False,
-    )
-    hf_model = transformers.AutoModelForCausalLM.from_pretrained(
-        model_path,
-        local_files_only=True,
-        trust_remote_code=False,
-        dtype=dtype,
-    ).to(device)
-    hf_model.eval()
-    _validate_model_placement(hf_model, device)
+    with telemetry.measure(
+        "local_model_fingerprint",
+        prompt_token_count=None,
+        dtype=str(dtype),
+        batch_replication=None,
+        source_layer=None,
+        target_layer=None,
+        target_position=None,
+    ):
+        fingerprints = _model_fingerprints(model_path)
+    with telemetry.measure(
+        "model_load",
+        prompt_token_count=None,
+        dtype=str(dtype),
+        batch_replication=None,
+        source_layer=None,
+        target_layer=None,
+        target_position=None,
+    ):
+        config = transformers.AutoConfig.from_pretrained(
+            model_path,
+            local_files_only=True,
+            trust_remote_code=False,
+        )
+        hf_model = transformers.AutoModelForCausalLM.from_pretrained(
+            model_path,
+            local_files_only=True,
+            trust_remote_code=False,
+            dtype=dtype,
+        ).to(device)
+        hf_model.eval()
+        _validate_model_placement(hf_model, device)
 
     tokenizer = _load_tokenizer(model_path, force_bos=False)
     model = jlens.from_hf(hf_model, tokenizer, compile=False, force_bos=False)
@@ -746,7 +996,13 @@ def main(argv: list[str] | None = None) -> int:
         for case_name, prompt in prompts:
             comparisons.append(
                 _equivalence_case(
-                    hf_model, model_path, prompt, case_name, force_bos
+                    hf_model,
+                    model_path,
+                    prompt,
+                    case_name,
+                    force_bos,
+                    telemetry,
+                    str(dtype),
                 )
             )
 
@@ -758,6 +1014,11 @@ def main(argv: list[str] | None = None) -> int:
                 "status": "passed",
             }
         )
+    )
+    bos_control = summarize_bos_control(
+        comparisons,
+        tokenizer_bos_token_id=getattr(tokenizer, "bos_token_id", None),
+        config_bos_token_id=getattr(text_config, "bos_token_id", None),
     )
 
     target_layer = (
@@ -778,16 +1039,20 @@ def main(argv: list[str] | None = None) -> int:
         source_layer=source_layer,
         target_layer=target_layer,
         target_position=args.target_position,
+        telemetry=telemetry,
+        dtype_name=str(dtype),
     )
     gradient_ids = torch.tensor(
         [gradient_result["token_ids"]], dtype=torch.long, device=model.input_device
     )
-    run_causality_check(
+    causality_result = run_causality_check(
         model,
         gradient_ids,
         source_layer=source_layer,
         target_layer=target_layer,
         output_dimension=gradient_result["output_dimensions"][0],
+        telemetry=telemetry,
+        dtype_name=str(dtype),
     )
     print(
         json.dumps(
@@ -797,6 +1062,35 @@ def main(argv: list[str] | None = None) -> int:
             }
         )
     )
+    manifest = {
+        "schema_version": 1,
+        "status": "passed",
+        "created_at_utc": datetime.now(UTC).isoformat(),
+        "command": [sys.executable, *sys.argv],
+        "git": _git_state(),
+        "runtime": runtime,
+        "execution_policy": {
+            "local_files_only": True,
+            "trust_remote_code": False,
+            "compile": False,
+            "device_map": None,
+            "quantized": False,
+            "complete_jacobian_computed": False,
+        },
+        "seed": args.seed,
+        "device": str(device),
+        "dtype": str(dtype),
+        "model_path": str(model_path),
+        "model_fingerprints": fingerprints,
+        "config_commit_hash": getattr(config, "_commit_hash", None),
+        "model_metadata": metadata,
+        "wrapper_logit_comparisons": comparisons,
+        "bos_control": bos_control,
+        "gradient_microtest": gradient_result,
+        "causality_check": causality_result,
+        "resource_telemetry": telemetry.records,
+    }
+    _write_manifest(args.manifest_path, manifest)
     return 0
 
 

@@ -1,11 +1,14 @@
 import torch
 
 from experiments.smoke_qwen4b import (
+    _fingerprint_files,
     _selected_activation_gradients,
+    _write_manifest,
     compare_gradients,
     compare_logits,
     gradient_statistics,
     run_causality_check,
+    summarize_bos_control,
 )
 from tests.tiny import TinyDecoder
 
@@ -66,3 +69,33 @@ def test_causality_check_rejects_no_valid_direction_on_tiny_model():
         output_dimension=0,
     )
     assert all(row["forbidden_future_max_norm"] == 0 for row in result["checks"])
+
+
+def test_fingerprint_and_manifest_round_trip(tmp_path):
+    first = tmp_path / "config.json"
+    second = tmp_path / "model.safetensors"
+    first.write_bytes(b"config")
+    second.write_bytes(b"weights")
+    fingerprint = _fingerprint_files(tmp_path, [second, first])
+    assert len(fingerprint["sha256"]) == 64
+    assert [entry["path"] for entry in fingerprint["files"]] == [
+        "config.json",
+        "model.safetensors",
+    ]
+
+    manifest_path = tmp_path / "artifacts" / "manifest.json"
+    _write_manifest(manifest_path, {"fingerprint": fingerprint})
+    assert manifest_path.is_file()
+    assert not list(manifest_path.parent.glob("*.tmp.*"))
+
+
+def test_bos_control_reports_missing_tokenizer_bos():
+    comparisons = [
+        {"case": "plain", "force_bos": False, "token_ids": [1, 2]},
+        {"case": "plain", "force_bos": True, "token_ids": [1, 2]},
+    ]
+    result = summarize_bos_control(
+        comparisons, tokenizer_bos_token_id=None, config_bos_token_id=1
+    )
+    assert result["status"] == "unsupported_tokenizer_has_no_bos_token_id"
+    assert not result["any_tokenization_effect"]
