@@ -138,6 +138,39 @@ def test_from_pretrained_local(tmp_path):
     assert reloaded.n_prompts == 3 and reloaded.d_model == 6
 
 
+def test_provenance_round_trip_and_mismatch_detection(tmp_path):
+    provenance = {
+        "model_config_sha256": "a" * 64,
+        "tokenizer_sha256": "b" * 64,
+        "source_layer": 2,
+        "target_layer": 3,
+    }
+    lens = JacobianLens(
+        jacobians={2: torch.eye(8)},
+        n_prompts=1,
+        d_model=8,
+        provenance=provenance,
+    )
+    path = tmp_path / "provenance.pt"
+    lens.save(str(path))
+    loaded = JacobianLens.load(str(path), expected_provenance=provenance)
+    assert loaded.provenance == provenance
+
+    wrong_model = {**provenance, "model_config_sha256": "c" * 64}
+    with pytest.raises(ValueError, match="model_config_sha256"):
+        JacobianLens.load(str(path), expected_provenance=wrong_model)
+
+
+def test_legacy_lens_loads_without_but_not_with_expected_provenance(tmp_path):
+    path = tmp_path / "legacy.pt"
+    torch.save(
+        {"J": {0: torch.eye(4)}, "n_prompts": 1, "d_model": 4}, path
+    )
+    assert JacobianLens.load(str(path)).provenance is None
+    with pytest.raises(ValueError, match="no provenance"):
+        JacobianLens.load(str(path), expected_provenance={"model": "wrong"})
+
+
 def test_merge_weighted_mean():
     """merge() is the n_prompts-weighted mean."""
     d_model = 4

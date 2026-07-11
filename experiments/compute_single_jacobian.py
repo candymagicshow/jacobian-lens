@@ -8,11 +8,15 @@ fits a multi-prompt or multi-layer lens.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import math
+import subprocess
+import sys
 import time
 import warnings
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +48,7 @@ from experiments.smoke_qwen4b import (
     _token_rows,
     _validate_model_placement,
     _validate_runtime,
+    _write_manifest,
 )
 
 DEFAULT_OUTPUT_DIR = Path("artifacts")
@@ -192,6 +197,75 @@ def _validate_matrix(matrix: torch.Tensor, d_model: int) -> None:
         raise SmokeFailure("Jacobian is all zero")
 
 
+def _config_file_hash(fingerprints: dict[str, Any]) -> str:
+    for entry in fingerprints["model"]["files"]:
+        if entry["path"] == "config.json":
+            return entry["sha256"]
+    raise SmokeFailure("model fingerprint does not contain config.json")
+
+
+def _build_provenance(
+    *,
+    model_path: Path,
+    fingerprints: dict[str, Any],
+    prompt: str,
+    token_ids: list[int],
+    policy: dict[str, Any],
+    source_layer: int,
+    target_layer: int,
+    max_seq_len: int,
+    dim_batch: int,
+    hidden_size: int,
+    git_commit: str,
+) -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "model_id_or_path": str(model_path),
+        "model_files_sha256": fingerprints["model"]["sha256"],
+        "model_config_sha256": _config_file_hash(fingerprints),
+        "tokenizer_sha256": fingerprints["tokenizer"]["sha256"],
+        "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+        "token_ids": token_ids,
+        "hidden_size": hidden_size,
+        "source_layer": source_layer,
+        "target_layer": target_layer,
+        "position_policy": policy,
+        "max_seq_len": max_seq_len,
+        "dim_batch": dim_batch,
+        "model_dtype": "torch.bfloat16",
+        "jacobian_accumulation_dtype": "torch.float32",
+        "estimator_version": ESTIMATOR_VERSION,
+        "git_commit": git_commit,
+    }
+
+
+def _validate_fp16_result(result: dict[str, Any]) -> None:
+    if result["shape"] != [2560, 2560]:
+        raise SmokeFailure(f"loaded FP16 lens has wrong shape: {result['shape']}")
+    if not result["metadata_preserved"]:
+        raise SmokeFailure("FP16 lens provenance was not preserved")
+    if not result["wrong_model_provenance_rejected"]:
+        raise SmokeFailure("wrong same-width model provenance was not rejected")
+    matrix = result["matrix_round_trip"]
+    if (
+        not matrix["all_finite"]
+        or matrix["relative_frobenius_error"] > 0.001
+        or matrix["flattened_cosine_similarity"] < 0.999999
+    ):
+        raise SmokeFailure(
+            "FP16 matrix round trip failed: relative Frobenius="
+            f"{matrix['relative_frobenius_error']:.3e}, cosine="
+            f"{matrix['flattened_cosine_similarity']:.8f}"
+        )
+    for index, metrics in result["fixed_residual_vector_metrics"].items():
+        if (
+            not metrics["all_finite"]
+            or metrics["relative_l2_error"] > 0.001
+            or metrics["cosine_similarity"] < 0.999999
+        ):
+            raise SmokeFailure(f"FP16 residual-vector check failed for vector {index}")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     model_path = _resolve_model_path(args.model_path)
@@ -241,6 +315,7 @@ def main(argv: list[str] | None = None) -> int:
         token_rows = _token_rows(model.tokenizer, input_ids)
         policy = position_policy(input_ids.shape[1], args.skip_first)
         log.emit("tokens_and_position_policy", token_rows=token_rows, policy=policy)
+        git_state = _git_state()
 
         matrices: dict[int, torch.Tensor] = {}
         resources: dict[int, dict[str, Any]] = {}
@@ -286,6 +361,13 @@ def main(argv: list[str] | None = None) -> int:
                 comparisons=comparisons,
                 thresholds={"relative_l2_limit": 0.02, "cosine_minimum": 0.999},
             )
+            if (
+                dim_batch == 1
+                and resource["cuda_peak_reserved_bytes"] > 14 * 1024**3
+            ):
+                raise SmokeFailure(
+                    "dim_batch=1 reserved more than 14 GiB; refusing to increase batch size"
+                )
 
         assembly_comparison = compare_full_matrices(
             matrices[1],
@@ -306,10 +388,52 @@ def main(argv: list[str] | None = None) -> int:
             },
         )
 
-        # Later commits add independent-row, assembly, and persistence gates.
+        provenance = _build_provenance(
+            model_path=model_path,
+            fingerprints=fingerprints,
+            prompt=args.prompt,
+            token_ids=input_ids[0].tolist(),
+            policy=policy,
+            source_layer=args.source_layer,
+            target_layer=args.target_layer,
+            max_seq_len=args.max_seq_len,
+            dim_batch=1,
+            hidden_size=model.d_model,
+            git_commit=git_state["commit"],
+        )
+        jacobian_dir = output_dir / "jacobians"
+        lens_dir = output_dir / "lenses"
+        jacobian_dir.mkdir(parents=True, exist_ok=True)
+        lens_dir.mkdir(parents=True, exist_ok=True)
+        fp32_paths = {
+            1: jacobian_dir / "qwen3_4b_prompt01_l34_to_l35_db1_fp32.pt",
+            4: jacobian_dir / "qwen3_4b_prompt01_l34_to_l35_db4_fp32.pt",
+        }
+        for dim_batch, path in fp32_paths.items():
+            artifact_provenance = {**provenance, "dim_batch": dim_batch}
+            torch.save(
+                {
+                    "jacobian": matrices[dim_batch],
+                    "provenance": artifact_provenance,
+                },
+                path,
+            )
+            resources[dim_batch]["output_file_size_bytes"] = path.stat().st_size
+        lens_path = lens_dir / "qwen3_4b_prompt01_l34_to_l35_fp16.pt"
+        lens = jlens.JacobianLens(
+            {args.source_layer: matrices[1]},
+            n_prompts=1,
+            d_model=model.d_model,
+            provenance=provenance,
+        )
+        lens.save(str(lens_path), dtype=torch.float16)
+
         summary = {
-            "status": "assembly_computed_pending_validation",
-            "git": _git_state(),
+            "schema_version": 1,
+            "status": "pending_independent_load_validation",
+            "created_at_utc": datetime.now(UTC).isoformat(),
+            "command": [sys.executable, *sys.argv],
+            "git": git_state,
             "resolved_configuration": resolved,
             "model_metadata": model_metadata,
             "model_fingerprints": fingerprints,
@@ -323,11 +447,51 @@ def main(argv: list[str] | None = None) -> int:
                 str(k): v for k, v in selected_validation.items()
             },
             "dim_batch_assembly_validation": assembly_comparison,
+            "provenance": provenance,
+            "artifacts": {
+                "fp32_dim_batch_1": {
+                    "path": str(fp32_paths[1]),
+                    "size_bytes": fp32_paths[1].stat().st_size,
+                },
+                "fp32_dim_batch_4": {
+                    "path": str(fp32_paths[4]),
+                    "size_bytes": fp32_paths[4].stat().st_size,
+                },
+                "fp16_lens": {
+                    "path": str(lens_path),
+                    "size_bytes": lens_path.stat().st_size,
+                },
+                "manifest": {"path": str(manifest_path)},
+                "log": {"path": str(log_path)},
+            },
         }
-        manifest_path.parent.mkdir(parents=True, exist_ok=True)
-        manifest_path.write_text(
-            json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
+        _write_manifest(manifest_path, summary)
+
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "experiments.validate_single_jacobian_load",
+                "--lens-path",
+                str(lens_path),
+                "--fp32-path",
+                str(fp32_paths[1]),
+                "--manifest-path",
+                str(manifest_path),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
         )
+        lines = [line for line in completed.stdout.splitlines() if line.strip()]
+        if not lines:
+            raise SmokeFailure("independent load validator produced no output")
+        load_validation = json.loads(lines[-1])
+        _validate_fp16_result(load_validation)
+        log.emit("independent_load_validation", result=load_validation)
+        summary["status"] = "passed"
+        summary["independent_load_validation"] = load_validation
+        _write_manifest(manifest_path, summary)
         return 0
     finally:
         log.write(log_path)

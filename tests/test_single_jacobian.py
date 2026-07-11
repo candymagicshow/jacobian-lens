@@ -1,3 +1,5 @@
+import json
+
 import torch
 
 from experiments.single_jacobian_utils import (
@@ -9,7 +11,9 @@ from experiments.single_jacobian_utils import (
     validate_matrix_assembly,
     validate_selected_rows,
 )
+from experiments.validate_single_jacobian_load import validate_load
 from jlens.fitting import jacobian_for_prompt
+from jlens.lens import JacobianLens
 from tests.tiny import TinyDecoder
 
 
@@ -95,3 +99,25 @@ def test_dim_batch_full_matrix_assembly_matches():
     )
     assert comparison["maximum_absolute_error"] == 0.0
     assert comparison["relative_frobenius_error"] == 0.0
+    assert -1.0 <= comparison["flattened_cosine_similarity"] <= 1.0
+
+
+def test_independent_saved_lens_round_trip_and_provenance(tmp_path):
+    matrix = torch.randn(8, 8)
+    provenance = {
+        "model_config_sha256": "a" * 64,
+        "source_layer": 2,
+        "hidden_size": 8,
+    }
+    fp32_path = tmp_path / "full.pt"
+    lens_path = tmp_path / "lens.pt"
+    manifest_path = tmp_path / "manifest.json"
+    torch.save({"jacobian": matrix, "provenance": provenance}, fp32_path)
+    JacobianLens(
+        {2: matrix}, n_prompts=1, d_model=8, provenance=provenance
+    ).save(str(lens_path))
+    manifest_path.write_text(json.dumps({"provenance": provenance}), encoding="utf-8")
+    result = validate_load(lens_path, fp32_path, manifest_path)
+    assert result["metadata_preserved"]
+    assert result["wrong_model_provenance_rejected"]
+    assert result["matrix_round_trip"]["relative_frobenius_error"] < 0.001

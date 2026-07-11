@@ -21,7 +21,7 @@ def test_compare_logits_identical():
     assert metrics["top5_overlap_min"] == 5
     assert metrics["maximum_absolute_error"] == 0.0
     assert metrics["relative_l2_error"] == 0.0
-    assert metrics["cosine_similarity"] == 1.0
+    assert abs(metrics["cosine_similarity"] - 1.0) < 1e-6
 
 
 def test_compare_logits_shape_mismatch_stops_before_metrics():

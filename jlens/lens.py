@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Sequence
+from typing import Any
 
 import torch
 
@@ -36,11 +37,13 @@ class JacobianLens:
         *,
         n_prompts: int,
         d_model: int,
+        provenance: dict[str, Any] | None = None,
     ) -> None:
         self.jacobians = {layer: J.float() for layer, J in jacobians.items()}
         self.source_layers = sorted(self.jacobians)
         self.n_prompts = n_prompts
         self.d_model = d_model
+        self.provenance = provenance
 
     def __repr__(self) -> str:
         return (
@@ -59,24 +62,51 @@ class JacobianLens:
                 "n_prompts": self.n_prompts,
                 "source_layers": self.source_layers,
                 "d_model": self.d_model,
+                "provenance": self.provenance,
             },
             path,
         )
 
     @classmethod
-    def load(cls, path: str) -> JacobianLens:
-        """Load a lens previously written by :meth:`save`."""
+    def load(
+        cls,
+        path: str,
+        *,
+        expected_provenance: dict[str, Any] | None = None,
+    ) -> JacobianLens:
+        """Load a lens and optionally require exact provenance metadata.
+
+        ``expected_provenance`` is opt-in for backward compatibility: legacy
+        lens files without metadata still load normally, but cannot pass a
+        provenance-checked load.
+        """
         checkpoint = torch.load(path, map_location="cpu", weights_only=True)
         if "J" not in checkpoint:
             raise ValueError(
                 f"{path} is not a JacobianLens file "
                 f"(found keys {sorted(checkpoint)!r}; a fit() checkpoint?)"
             )
-        return cls(
+        lens = cls(
             jacobians=checkpoint["J"],
             n_prompts=checkpoint["n_prompts"],
             d_model=checkpoint["d_model"],
+            provenance=checkpoint.get("provenance"),
         )
+        if expected_provenance is not None:
+            lens.assert_provenance(expected_provenance)
+        return lens
+
+    def assert_provenance(self, expected: dict[str, Any]) -> None:
+        """Reject a missing or non-identical model/estimator provenance record."""
+        if self.provenance is None:
+            raise ValueError("lens has no provenance metadata")
+        if self.provenance != expected:
+            differing = sorted(
+                key
+                for key in set(self.provenance) | set(expected)
+                if self.provenance.get(key) != expected.get(key)
+            )
+            raise ValueError(f"lens provenance mismatch in fields: {differing}")
 
     @classmethod
     def from_pretrained(
@@ -85,6 +115,7 @@ class JacobianLens:
         *,
         filename: str = "lens.pt",
         revision: str | None = None,
+        expected_provenance: dict[str, Any] | None = None,
     ) -> JacobianLens:
         """Load a lens from a local file, a local directory, or a HuggingFace
         Hub ``repo_id``. ``filename`` is the path inside the directory or repo
@@ -93,14 +124,17 @@ class JacobianLens:
         tag, or commit. Deserialisation goes through :meth:`load`
         (``weights_only=True``)."""
         if os.path.isfile(name_or_path):
-            return cls.load(name_or_path)
+            return cls.load(name_or_path, expected_provenance=expected_provenance)
         if not os.path.isdir(name_or_path):
             from huggingface_hub import snapshot_download
 
             name_or_path = snapshot_download(
                 name_or_path, allow_patterns=[filename], revision=revision
             )
-        return cls.load(os.path.join(name_or_path, filename))
+        return cls.load(
+            os.path.join(name_or_path, filename),
+            expected_provenance=expected_provenance,
+        )
 
     @classmethod
     def merge(cls, lenses: Sequence[JacobianLens]) -> JacobianLens:

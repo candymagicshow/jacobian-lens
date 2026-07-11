@@ -190,6 +190,15 @@ def compare_vector_rows(
     reference_top = set(reference.abs().topk(min(top_k, reference.numel())).indices.tolist())
     nonzero_union = (candidate != 0) | (reference != 0)
     sign_equal = torch.sign(candidate) == torch.sign(reference)
+    candidate64 = candidate.double()
+    reference64 = reference.double()
+    cosine_raw = (
+        (candidate64 * reference64).sum()
+        / (candidate64.norm() * reference64.norm()).clamp_min(
+            torch.finfo(torch.float64).tiny
+        )
+    ).item()
+    cosine = max(-1.0, min(1.0, cosine_raw))
     return {
         "all_finite": bool(
             torch.isfinite(candidate).all() and torch.isfinite(reference).all()
@@ -197,9 +206,7 @@ def compare_vector_rows(
         "maximum_absolute_error": difference.abs().max().item(),
         "mean_absolute_error": difference.abs().mean().item(),
         "relative_l2_error": (difference.norm() / denominator).item(),
-        "cosine_similarity": torch.nn.functional.cosine_similarity(
-            candidate, reference, dim=0
-        ).item(),
+        "cosine_similarity": cosine,
         "top_absolute_coordinate_k": min(top_k, candidate.numel()),
         "top_absolute_coordinate_overlap": len(candidate_top & reference_top),
         "sign_agreement_fraction_all": sign_equal.float().mean().item(),
@@ -266,6 +273,15 @@ def compare_full_matrices(
         str(row): compare_vector_rows(candidate[row], reference[row])
         for row in (selected_dimensions or [])
     }
+    reference64 = reference.double()
+    candidate64 = candidate.double()
+    flattened_cosine_raw = (
+        (reference64 * candidate64).sum()
+        / (reference64.norm() * candidate64.norm()).clamp_min(
+            torch.finfo(torch.float64).tiny
+        )
+    ).item()
+    flattened_cosine = max(-1.0, min(1.0, flattened_cosine_raw))
     return {
         "shape": list(reference.shape),
         "all_finite": bool(
@@ -274,9 +290,7 @@ def compare_full_matrices(
         "maximum_absolute_error": difference.abs().max().item(),
         "mean_absolute_error": difference.abs().mean().item(),
         "relative_frobenius_error": (difference.norm() / denominator).item(),
-        "flattened_cosine_similarity": torch.nn.functional.cosine_similarity(
-            reference.flatten(), candidate.flatten(), dim=0
-        ).item(),
+        "flattened_cosine_similarity": flattened_cosine,
         "sample_seed": seed,
         "sampled_rows": sampled,
         "sampled_row_metrics": sampled_metrics,
