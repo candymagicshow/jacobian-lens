@@ -282,7 +282,15 @@ def main() -> int:
             lens_path = lens_path_arg.expanduser().resolve()
             lens_manifest_path = lens_manifest_arg.expanduser().resolve()
             lens_manifest = json.loads(lens_manifest_path.read_text(encoding="utf-8"))
-            expected = lens_manifest["provenance"]
+            if "provenance" in lens_manifest:
+                expected = lens_manifest["provenance"]
+            else:
+                try:
+                    expected = lens_manifest["lenses"][lens_id]["provenance"]
+                except KeyError as exc:
+                    raise SmokeFailure(
+                        f"{lens_id}: provenance not found in lens manifest"
+                    ) from exc
             if expected["model_files_sha256"] != fingerprints["model"]["sha256"]:
                 raise SmokeFailure(f"{lens_id}: lens model fingerprint mismatch")
             lens = load_experiment_lens(
