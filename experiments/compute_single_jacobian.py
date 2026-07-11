@@ -23,9 +23,13 @@ import transformers
 import jlens
 from experiments.single_jacobian_utils import (
     ESTIMATOR_VERSION,
+    SELECTED_DIMENSIONS,
     ProgressCapture,
+    compare_selected_rows,
+    direct_estimator_rows,
     matrix_statistics,
     position_policy,
+    validate_selected_rows,
 )
 from experiments.smoke_qwen4b import (
     DEFAULT_GRADIENT_PROMPT,
@@ -239,6 +243,8 @@ def main(argv: list[str] | None = None) -> int:
         matrices: dict[int, torch.Tensor] = {}
         resources: dict[int, dict[str, Any]] = {}
         statistics: dict[int, dict[str, Any]] = {}
+        selected_validation: dict[int, dict[str, Any]] = {}
+        reference_rows: dict[int, torch.Tensor] | None = None
         for dim_batch in dim_batches:
             matrix, resource = compute_full_matrix(
                 model,
@@ -258,6 +264,27 @@ def main(argv: list[str] | None = None) -> int:
                 "matrix_statistics", dim_batch=dim_batch, statistics=statistics[dim_batch]
             )
 
+            if reference_rows is None:
+                reference_rows = direct_estimator_rows(
+                    model,
+                    input_ids,
+                    source_layer=args.source_layer,
+                    target_layer=args.target_layer,
+                    source_positions=policy["source_positions"],
+                    target_positions=policy["target_positions"],
+                    output_dimensions=SELECTED_DIMENSIONS,
+                )
+            comparisons = compare_selected_rows(matrix, reference_rows)
+            validate_selected_rows(comparisons)
+            selected_validation[dim_batch] = comparisons
+            log.emit(
+                "selected_row_validation",
+                dim_batch=dim_batch,
+                output_dimensions=SELECTED_DIMENSIONS,
+                comparisons=comparisons,
+                thresholds={"relative_l2_limit": 0.02, "cosine_minimum": 0.999},
+            )
+
         # Later commits add independent-row, assembly, and persistence gates.
         summary = {
             "status": "assembly_computed_pending_validation",
@@ -271,6 +298,9 @@ def main(argv: list[str] | None = None) -> int:
             "position_policy": policy,
             "matrix_statistics": {str(k): v for k, v in statistics.items()},
             "resources": {str(k): v for k, v in resources.items()},
+            "selected_row_validation": {
+                str(k): v for k, v in selected_validation.items()
+            },
         }
         manifest_path.parent.mkdir(parents=True, exist_ok=True)
         manifest_path.write_text(

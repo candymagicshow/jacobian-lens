@@ -13,6 +13,8 @@ import psutil
 import torch
 
 from jlens.fitting import valid_position_mask
+from jlens.hooks import ActivationRecorder
+from jlens.protocol import LensModel
 
 ESTIMATOR_VERSION = "jlens.jacobian_for_prompt.v1-sum-targets-mean-sources"
 SELECTED_DIMENSIONS = [0, 853, 1706, 2559]
@@ -120,6 +122,124 @@ def matrix_statistics(matrix: torch.Tensor) -> dict[str, Any]:
     }
 
 
+def direct_estimator_rows(
+    model: LensModel,
+    input_ids: torch.Tensor,
+    *,
+    source_layer: int,
+    target_layer: int,
+    source_positions: list[int],
+    target_positions: list[int],
+    output_dimensions: list[int],
+) -> dict[int, torch.Tensor]:
+    """Independently reproduce selected estimator rows with direct autograd."""
+    with (
+        ActivationRecorder(
+            model.layers,
+            at=[source_layer, target_layer],
+            start_graph_at=source_layer,
+        ) as recorder,
+        torch.enable_grad(),
+    ):
+        model.forward(input_ids)
+        source = recorder.activations[source_layer]
+        target = recorder.activations[target_layer]
+        if not source.requires_grad:
+            raise RuntimeError("source activation does not require gradients")
+        if not target.requires_grad or target.grad_fn is None:
+            raise RuntimeError("target activation is disconnected from autograd")
+        target_index = torch.tensor(
+            target_positions, dtype=torch.long, device=target.device
+        )
+        rows: dict[int, torch.Tensor] = {}
+        for index, dimension in enumerate(output_dimensions):
+            cotangent = torch.zeros_like(target)
+            cotangent[0, target_index, dimension] = 1.0
+            (gradient,) = torch.autograd.grad(
+                outputs=target,
+                inputs=(source,),
+                grad_outputs=cotangent,
+                retain_graph=index < len(output_dimensions) - 1,
+                allow_unused=True,
+            )
+            if gradient is None:
+                raise RuntimeError(f"gradient is None for dimension {dimension}")
+            source_index = torch.tensor(
+                source_positions, dtype=torch.long, device=gradient.device
+            )
+            row = gradient[0, source_index, :].float().mean(dim=0).cpu()
+            if not torch.isfinite(row).all():
+                raise RuntimeError(f"reference row {dimension} contains NaN/Inf")
+            if torch.count_nonzero(row) == 0:
+                raise RuntimeError(f"reference row {dimension} is all zero")
+            rows[dimension] = row
+    return rows
+
+
+def compare_vector_rows(
+    candidate: torch.Tensor,
+    reference: torch.Tensor,
+    *,
+    top_k: int = 32,
+) -> dict[str, Any]:
+    candidate = candidate.float()
+    reference = reference.float()
+    difference = candidate - reference
+    denominator = reference.norm().clamp_min(torch.finfo(torch.float32).tiny)
+    candidate_top = set(candidate.abs().topk(min(top_k, candidate.numel())).indices.tolist())
+    reference_top = set(reference.abs().topk(min(top_k, reference.numel())).indices.tolist())
+    nonzero_union = (candidate != 0) | (reference != 0)
+    sign_equal = torch.sign(candidate) == torch.sign(reference)
+    return {
+        "all_finite": bool(
+            torch.isfinite(candidate).all() and torch.isfinite(reference).all()
+        ),
+        "maximum_absolute_error": difference.abs().max().item(),
+        "mean_absolute_error": difference.abs().mean().item(),
+        "relative_l2_error": (difference.norm() / denominator).item(),
+        "cosine_similarity": torch.nn.functional.cosine_similarity(
+            candidate, reference, dim=0
+        ).item(),
+        "top_absolute_coordinate_k": min(top_k, candidate.numel()),
+        "top_absolute_coordinate_overlap": len(candidate_top & reference_top),
+        "sign_agreement_fraction_all": sign_equal.float().mean().item(),
+        "sign_agreement_fraction_nonzero_union": (
+            sign_equal[nonzero_union].float().mean().item()
+            if nonzero_union.any()
+            else 1.0
+        ),
+    }
+
+
+def compare_selected_rows(
+    matrix: torch.Tensor, references: dict[int, torch.Tensor]
+) -> dict[str, Any]:
+    return {
+        str(dimension): compare_vector_rows(matrix[dimension], reference)
+        for dimension, reference in references.items()
+    }
+
+
+def validate_selected_rows(
+    comparisons: dict[str, dict[str, Any]],
+    *,
+    relative_l2_limit: float = 0.02,
+    cosine_minimum: float = 0.999,
+) -> None:
+    for dimension, metrics in comparisons.items():
+        if not metrics["all_finite"]:
+            raise ValueError(f"selected row {dimension} contains NaN/Inf")
+        if (
+            metrics["relative_l2_error"] > relative_l2_limit
+            or metrics["cosine_similarity"] < cosine_minimum
+        ):
+            raise ValueError(
+                f"selected row {dimension} failed: relative L2="
+                f"{metrics['relative_l2_error']:.3e}, cosine="
+                f"{metrics['cosine_similarity']:.6f}"
+            )
+
+
 @dataclass
 class ProgressCapture(logging.Handler):
     """Capture the estimator's existing DEBUG progress records plus resources."""
@@ -161,4 +281,3 @@ class ProgressCapture(logging.Handler):
             self.sample(
                 completed_dimensions=self.d_model, backward_calls=backward_calls
             )
-
