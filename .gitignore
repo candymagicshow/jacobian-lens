@@ -4,6 +4,8 @@ __pycache__/
 build/
 dist/
 .venv/
+.uv-cache/
+.tmp/
 .pytest_cache/
 .ruff_cache/
 .ipynb_checkpoints/
