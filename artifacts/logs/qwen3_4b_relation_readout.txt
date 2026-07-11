@@ -1,0 +1,44 @@
+{"event": "main_readout_progress", "completed": 24, "total": 432, "wall_clock_seconds": 8.636162800015882, "cuda_allocated_bytes": 8305762816, "cuda_reserved_bytes": 8355053568, "process_rss_bytes": 2574999552}
+{"event": "main_readout_progress", "completed": 48, "total": 432, "wall_clock_seconds": 16.646771600004286, "cuda_allocated_bytes": 8305762816, "cuda_reserved_bytes": 8355053568, "process_rss_bytes": 2592735232}
+{"event": "main_readout_progress", "completed": 72, "total": 432, "wall_clock_seconds": 24.571383200003766, "cuda_allocated_bytes": 8305762816, "cuda_reserved_bytes": 8355053568, "process_rss_bytes": 2612404224}
+{"event": "main_readout_progress", "completed": 96, "total": 432, "wall_clock_seconds": 32.965521799982525, "cuda_allocated_bytes": 8305762816, "cuda_reserved_bytes": 8355053568, "process_rss_bytes": 2632380416}
+{"event": "main_readout_progress", "completed": 120, "total": 432, "wall_clock_seconds": 41.39274130004924, "cuda_allocated_bytes": 8305762816, "cuda_reserved_bytes": 8355053568, "process_rss_bytes": 2652327936}
+{"event": "main_readout_progress", "completed": 144, "total": 432, "wall_clock_seconds": 49.488809300004505, "cuda_allocated_bytes": 8305762816, "cuda_reserved_bytes": 8355053568, "process_rss_bytes": 2672185344}
+{"event": "main_readout_progress", "completed": 168, "total": 432, "wall_clock_seconds": 57.33591250004247, "cuda_allocated_bytes": 8305762816, "cuda_reserved_bytes": 8355053568, "process_rss_bytes": 2691878912}
+{"event": "main_readout_progress", "completed": 192, "total": 432, "wall_clock_seconds": 65.05210890003946, "cuda_allocated_bytes": 8305762816, "cuda_reserved_bytes": 8355053568, "process_rss_bytes": 2711920640}
+{"event": "main_readout_progress", "completed": 216, "total": 432, "wall_clock_seconds": 73.18672400002833, "cuda_allocated_bytes": 8305762816, "cuda_reserved_bytes": 8355053568, "process_rss_bytes": 2731331584}
+{"event": "main_readout_progress", "completed": 240, "total": 432, "wall_clock_seconds": 81.32114580005873, "cuda_allocated_bytes": 8305762816, "cuda_reserved_bytes": 8355053568, "process_rss_bytes": 2751328256}
+{"event": "main_readout_progress", "completed": 264, "total": 432, "wall_clock_seconds": 89.54321070003789, "cuda_allocated_bytes": 8305762816, "cuda_reserved_bytes": 8355053568, "process_rss_bytes": 2770894848}
+{"event": "main_readout_progress", "completed": 288, "total": 432, "wall_clock_seconds": 98.03624250006396, "cuda_allocated_bytes": 8305762816, "cuda_reserved_bytes": 8355053568, "process_rss_bytes": 2791194624}
+{"event": "main_readout_progress", "completed": 312, "total": 432, "wall_clock_seconds": 106.93194739997853, "cuda_allocated_bytes": 8305762816, "cuda_reserved_bytes": 8355053568, "process_rss_bytes": 2811219968}
+{"event": "main_readout_progress", "completed": 336, "total": 432, "wall_clock_seconds": 115.65015100000892, "cuda_allocated_bytes": 8305762816, "cuda_reserved_bytes": 8355053568, "process_rss_bytes": 2830843904}
+{"event": "main_readout_progress", "completed": 360, "total": 432, "wall_clock_seconds": 124.18779370002449, "cuda_allocated_bytes": 8305762816, "cuda_reserved_bytes": 8355053568, "process_rss_bytes": 2851143680}
+{"event": "main_readout_progress", "completed": 384, "total": 432, "wall_clock_seconds": 131.39729380002245, "cuda_allocated_bytes": 8305762816, "cuda_reserved_bytes": 8355053568, "process_rss_bytes": 2869374976}
+{"event": "main_readout_progress", "completed": 408, "total": 432, "wall_clock_seconds": 138.86248160002287, "cuda_allocated_bytes": 8305762816, "cuda_reserved_bytes": 8355053568, "process_rss_bytes": 2886950912}
+{"event": "main_readout_progress", "completed": 432, "total": 432, "wall_clock_seconds": 146.6502407999942, "cuda_allocated_bytes": 8305762816, "cuda_reserved_bytes": 8355053568, "process_rss_bytes": 2904281088}
+{"event": "suffix_independence_progress", "check_count": 864, "wall_clock_seconds": 13.959517700015567}
+{"event": "suffix_independence_progress", "check_count": 1728, "wall_clock_seconds": 28.036873299977742}
+{"event": "suffix_independence_progress", "check_count": 2592, "wall_clock_seconds": 41.5436707000481}
+{"event": "suffix_independence_progress", "check_count": 3456, "wall_clock_seconds": 55.526324299979024}
+{"event": "suffix_independence_progress", "check_count": 4320, "wall_clock_seconds": 69.96133770002052}
+{"event": "suffix_independence_progress", "check_count": 5184, "wall_clock_seconds": 82.7832778999582}
+{"event": "input_control_progress", "completed_prompts": 24, "total_prompts": 432, "control_records": 120, "wall_clock_seconds": 4.958701699972153}
+{"event": "input_control_progress", "completed_prompts": 48, "total_prompts": 432, "control_records": 240, "wall_clock_seconds": 9.79344779998064}
+{"event": "input_control_progress", "completed_prompts": 72, "total_prompts": 432, "control_records": 360, "wall_clock_seconds": 14.818021100014448}
+{"event": "input_control_progress", "completed_prompts": 96, "total_prompts": 432, "control_records": 504, "wall_clock_seconds": 21.106263800058514}
+{"event": "input_control_progress", "completed_prompts": 120, "total_prompts": 432, "control_records": 648, "wall_clock_seconds": 27.2984279000666}
+{"event": "input_control_progress", "completed_prompts": 144, "total_prompts": 432, "control_records": 792, "wall_clock_seconds": 33.750966600026004}
+{"event": "input_control_progress", "completed_prompts": 168, "total_prompts": 432, "control_records": 936, "wall_clock_seconds": 39.910267299972475}
+{"event": "input_control_progress", "completed_prompts": 192, "total_prompts": 432, "control_records": 1080, "wall_clock_seconds": 46.23059409996495}
+{"event": "input_control_progress", "completed_prompts": 216, "total_prompts": 432, "control_records": 1224, "wall_clock_seconds": 52.478478600038216}
+{"event": "input_control_progress", "completed_prompts": 240, "total_prompts": 432, "control_records": 1392, "wall_clock_seconds": 60.42302600003313}
+{"event": "input_control_progress", "completed_prompts": 264, "total_prompts": 432, "control_records": 1560, "wall_clock_seconds": 68.77004049997777}
+{"event": "input_control_progress", "completed_prompts": 288, "total_prompts": 432, "control_records": 1728, "wall_clock_seconds": 76.84682630002499}
+{"event": "input_control_progress", "completed_prompts": 312, "total_prompts": 432, "control_records": 1896, "wall_clock_seconds": 84.93121239996981}
+{"event": "input_control_progress", "completed_prompts": 336, "total_prompts": 432, "control_records": 2064, "wall_clock_seconds": 93.60623450006824}
+{"event": "input_control_progress", "completed_prompts": 360, "total_prompts": 432, "control_records": 2232, "wall_clock_seconds": 101.93607269995846}
+{"event": "input_control_progress", "completed_prompts": 384, "total_prompts": 432, "control_records": 2400, "wall_clock_seconds": 110.10237259999849}
+{"event": "input_control_progress", "completed_prompts": 408, "total_prompts": 432, "control_records": 2568, "wall_clock_seconds": 118.45883040002082}
+{"event": "input_control_progress", "completed_prompts": 432, "total_prompts": 432, "control_records": 2736, "wall_clock_seconds": 126.96350740001071}
+{"event": "relation_readout_complete", "classification": "INCONCLUSIVE", "record_counts": {"behavior": 432, "main_readout": 27648, "input_control": 2736, "suffix_independence": 5184}, "total_wall_clock_seconds": 378.3340531999711}
+{"event": "relation_readout_decision_reviewed", "created_at_utc": "2026-07-11T18:48:55.339125+00:00", "original_classification": "INCONCLUSIVE", "previous_classification": "NO-GO / CONFOUND", "classification": "NO-GO / CONFOUND", "metrics_recomputed": false}
