@@ -8,6 +8,7 @@ from experiments.directional_diagnostic_utils import (
     build_directional_items,
     validate_directional_candidates,
 )
+from experiments.finalize_directional_diagnostic import behavior_gate_decision
 
 
 class _Tokenizer:
@@ -45,3 +46,17 @@ def test_directional_candidates_are_balanced_disjoint_and_role_mapped():
         )
         assert item["source_pair_token_multiset"] == paired["source_pair_token_multiset"]
         assert item["fold_id"] == paired["fold_id"]
+
+
+def test_behavior_gate_cannot_activate_below_frozen_threshold():
+    behavior = {
+        "minimum_accuracy": 0.8,
+        "best_development_candidate": "C1",
+        "selected_primary_template": None,
+        "development_accuracy_by_template": {"C1": 0.59375},
+        "evaluation_accuracy": 0.4635416666666667,
+    }
+    decision = behavior_gate_decision(behavior)
+    assert decision["classification"] == "INCONCLUSIVE — BEHAVIOR PREREQUISITE NOT MET"
+    assert not decision["representation_extraction_authorized"]
+    assert not decision["causal_experiment_authorized"]
