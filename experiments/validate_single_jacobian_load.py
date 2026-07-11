@@ -26,14 +26,38 @@ def _parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def load_experiment_lens(
+    lens_path: Path, *, expected_provenance: dict[str, Any] | None
+) -> JacobianLens:
+    """Load an experiment artifact only when exact provenance is supplied."""
+    if expected_provenance is None:
+        raise ValueError("experiment artifact loading requires expected_provenance")
+    return JacobianLens.load(
+        str(lens_path), expected_provenance=expected_provenance
+    )
+
+
+def _provenance_mismatch_is_rejected(
+    lens_path: Path,
+    expected: dict[str, Any],
+    field: str,
+    wrong_value: Any,
+) -> bool:
+    bad = copy.deepcopy(expected)
+    bad[field] = wrong_value
+    try:
+        load_experiment_lens(lens_path, expected_provenance=bad)
+    except ValueError:
+        return True
+    return False
+
+
 def validate_load(
     lens_path: Path, fp32_path: Path, manifest_path: Path
 ) -> dict[str, Any]:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     expected = manifest["provenance"]
-    lens = JacobianLens.load(
-        str(lens_path), expected_provenance=expected
-    )
+    lens = load_experiment_lens(lens_path, expected_provenance=expected)
     fp32_artifact = torch.load(fp32_path, map_location="cpu", weights_only=True)
     reference = fp32_artifact["jacobian"].float()
     if fp32_artifact["provenance"] != expected:
@@ -65,15 +89,31 @@ def validate_load(
         for index in range(residuals.shape[0])
     }
 
-    bad = copy.deepcopy(expected)
-    bad["model_config_sha256"] = "0" * 64
-    mismatch_detected = False
+    mismatch_checks = {
+        "wrong_model_provenance_rejected": _provenance_mismatch_is_rejected(
+            lens_path, expected, "model_config_sha256", "0" * 64
+        ),
+        "wrong_source_layer_rejected": _provenance_mismatch_is_rejected(
+            lens_path, expected, "source_layer", expected["source_layer"] + 1
+        ),
+        "wrong_target_layer_rejected": _provenance_mismatch_is_rejected(
+            lens_path, expected, "target_layer", expected["target_layer"] - 1
+        ),
+        "wrong_prompt_hash_rejected": _provenance_mismatch_is_rejected(
+            lens_path, expected, "prompt_sha256", "0" * 64
+        ),
+    }
+    failed = [name for name, rejected in mismatch_checks.items() if not rejected]
+    if failed:
+        raise ValueError(f"provenance mismatch was not rejected: {failed}")
+
+    missing_expected_rejected = False
     try:
-        JacobianLens.load(str(lens_path), expected_provenance=bad)
+        load_experiment_lens(lens_path, expected_provenance=None)
     except ValueError:
-        mismatch_detected = True
-    if not mismatch_detected:
-        raise ValueError("wrong same-width model provenance was not rejected")
+        missing_expected_rejected = True
+    if not missing_expected_rejected:
+        raise ValueError("experiment loader accepted missing expected provenance")
 
     return {
         "independent_process": True,
@@ -82,7 +122,8 @@ def validate_load(
         "metadata_preserved": lens.provenance == expected,
         "matrix_round_trip": matrix_comparison,
         "fixed_residual_vector_metrics": residual_vector_metrics,
-        "wrong_model_provenance_rejected": mismatch_detected,
+        **mismatch_checks,
+        "missing_expected_provenance_rejected": missing_expected_rejected,
     }
 
 

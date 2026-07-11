@@ -1,8 +1,10 @@
 import json
 
+import pytest
 import torch
 
 from experiments.single_jacobian_utils import (
+    causal_position_spot_check,
     compare_full_matrices,
     compare_selected_rows,
     direct_estimator_rows,
@@ -11,7 +13,10 @@ from experiments.single_jacobian_utils import (
     validate_matrix_assembly,
     validate_selected_rows,
 )
-from experiments.validate_single_jacobian_load import validate_load
+from experiments.validate_single_jacobian_load import (
+    load_experiment_lens,
+    validate_load,
+)
 from jlens.fitting import jacobian_for_prompt
 from jlens.lens import JacobianLens
 from tests.tiny import TinyDecoder
@@ -71,6 +76,49 @@ def test_full_matrix_rows_match_independent_direct_autograd():
     assert all(metrics["maximum_absolute_error"] == 0 for metrics in comparisons.values())
 
 
+def test_non_adjacent_full_matrix_matches_direct_autograd_and_is_causal():
+    model = TinyDecoder(n_layers=6, d_model=8)
+    for parameter in model.parameters():
+        parameter.requires_grad_(False)
+    prompt = "the quick brown fox jumps over the lazy dog"
+    matrix = jacobian_for_prompt(
+        model,
+        prompt,
+        source_layers=[1],
+        target_layer=5,
+        dim_batch=4,
+        max_seq_len=48,
+        skip_first=4,
+    )[0][1]
+    input_ids = model.encode(prompt, max_length=48)
+    policy = position_policy(input_ids.shape[1], skip_first=4)
+    references = direct_estimator_rows(
+        model,
+        input_ids,
+        source_layer=1,
+        target_layer=5,
+        source_positions=policy["source_positions"],
+        target_positions=policy["target_positions"],
+        output_dimensions=[0, 2, 5, 7],
+    )
+    comparisons = compare_selected_rows(matrix, references)
+    validate_selected_rows(
+        comparisons, relative_l2_limit=1e-6, cosine_minimum=0.999999
+    )
+    causal = causal_position_spot_check(
+        model,
+        input_ids,
+        source_layer=1,
+        target_layer=5,
+        target_positions=[3, 7, 11],
+    )
+    assert causal["passed"]
+    assert all(
+        check["forbidden_future_max_gradient_norm"] == 0
+        for check in causal["checks"].values()
+    )
+
+
 def test_dim_batch_full_matrix_assembly_matches():
     model = TinyDecoder(n_layers=4, d_model=8)
     for parameter in model.parameters():
@@ -106,7 +154,9 @@ def test_independent_saved_lens_round_trip_and_provenance(tmp_path):
     matrix = torch.randn(8, 8)
     provenance = {
         "model_config_sha256": "a" * 64,
+        "prompt_sha256": "b" * 64,
         "source_layer": 2,
+        "target_layer": 5,
         "hidden_size": 8,
     }
     fp32_path = tmp_path / "full.pt"
@@ -120,4 +170,20 @@ def test_independent_saved_lens_round_trip_and_provenance(tmp_path):
     result = validate_load(lens_path, fp32_path, manifest_path)
     assert result["metadata_preserved"]
     assert result["wrong_model_provenance_rejected"]
+    assert result["wrong_source_layer_rejected"]
+    assert result["wrong_target_layer_rejected"]
+    assert result["wrong_prompt_hash_rejected"]
+    assert result["missing_expected_provenance_rejected"]
     assert result["matrix_round_trip"]["relative_frobenius_error"] < 0.001
+
+    for field, wrong_value in (
+        ("source_layer", 1),
+        ("target_layer", 4),
+        ("prompt_sha256", "0" * 64),
+    ):
+        wrong = {**provenance, field: wrong_value}
+        with pytest.raises(ValueError, match="provenance mismatch"):
+            load_experiment_lens(lens_path, expected_provenance=wrong)
+
+    with pytest.raises(ValueError, match="requires expected_provenance"):
+        load_experiment_lens(lens_path, expected_provenance=None)
