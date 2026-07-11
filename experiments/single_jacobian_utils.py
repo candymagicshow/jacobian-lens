@@ -176,6 +176,100 @@ def direct_estimator_rows(
     return rows
 
 
+def causal_position_spot_check(
+    model: LensModel,
+    input_ids: torch.Tensor,
+    *,
+    source_layer: int,
+    target_layer: int,
+    target_positions: list[int],
+    output_dimension: int = 0,
+    forbidden_to_allowed_ratio_limit: float = 1e-5,
+) -> dict[str, Any]:
+    """Check that target positions do not depend on future source positions."""
+    seq_len = input_ids.shape[1]
+    if any(position < 0 or position >= seq_len - 1 for position in target_positions):
+        raise ValueError(
+            "causal target positions must be non-negative and leave a future position"
+        )
+    if output_dimension < 0 or output_dimension >= model.d_model:
+        raise ValueError(f"invalid output dimension {output_dimension}")
+
+    with (
+        ActivationRecorder(
+            model.layers,
+            at=[source_layer, target_layer],
+            start_graph_at=source_layer,
+        ) as recorder,
+        torch.enable_grad(),
+    ):
+        model.forward(input_ids)
+        source = recorder.activations[source_layer]
+        target = recorder.activations[target_layer]
+        if not source.requires_grad:
+            raise RuntimeError("causal-check source activation has no gradients")
+        if not target.requires_grad or target.grad_fn is None:
+            raise RuntimeError("causal-check target activation is disconnected")
+
+        results: dict[str, Any] = {}
+        for index, target_position in enumerate(target_positions):
+            cotangent = torch.zeros_like(target)
+            cotangent[0, target_position, output_dimension] = 1.0
+            (gradient,) = torch.autograd.grad(
+                outputs=target,
+                inputs=(source,),
+                grad_outputs=cotangent,
+                retain_graph=index < len(target_positions) - 1,
+                allow_unused=True,
+            )
+            if gradient is None:
+                raise RuntimeError(
+                    f"causal-check gradient is None at target {target_position}"
+                )
+            if not torch.isfinite(gradient).all():
+                raise RuntimeError(
+                    f"causal-check gradient has NaN/Inf at target {target_position}"
+                )
+            position_norms = gradient[0].float().norm(dim=-1)
+            allowed = position_norms[: target_position + 1]
+            forbidden = position_norms[target_position + 1 :]
+            allowed_max = allowed.max().item()
+            forbidden_max = forbidden.max().item()
+            if allowed_max == 0:
+                raise RuntimeError(
+                    f"causal-check allowed gradient is all zero at target {target_position}"
+                )
+            ratio = forbidden_max / allowed_max
+            if ratio > forbidden_to_allowed_ratio_limit:
+                raise RuntimeError(
+                    "causal direction failed at target "
+                    f"{target_position}: forbidden/allowed={ratio:.3e}"
+                )
+            results[str(target_position)] = {
+                "output_dimension": output_dimension,
+                "allowed_source_positions": [0, target_position],
+                "forbidden_source_positions": [target_position + 1, seq_len - 1],
+                "allowed_max_gradient_norm": allowed_max,
+                "allowed_current_gradient_norm": position_norms[
+                    target_position
+                ].item(),
+                "allowed_past_max_gradient_norm": (
+                    position_norms[:target_position].max().item()
+                    if target_position > 0
+                    else 0.0
+                ),
+                "forbidden_future_max_gradient_norm": forbidden_max,
+                "forbidden_to_allowed_ratio": ratio,
+                "all_finite": True,
+            }
+    return {
+        "target_positions": target_positions,
+        "forbidden_to_allowed_ratio_limit": forbidden_to_allowed_ratio_limit,
+        "checks": results,
+        "passed": True,
+    }
+
+
 def compare_vector_rows(
     candidate: torch.Tensor,
     reference: torch.Tensor,
@@ -326,6 +420,7 @@ class ProgressCapture(logging.Handler):
 
     dim_batch: int
     d_model: int
+    max_reserved_bytes: int | None = None
     events: list[dict[str, Any]] = field(default_factory=list)
     peak_rss_bytes: int = 0
 
@@ -355,6 +450,14 @@ class ProgressCapture(logging.Handler):
         }
         self.events.append(event)
         print({"event": "jacobian_progress", "dim_batch": self.dim_batch, **event})
+        if (
+            self.max_reserved_bytes is not None
+            and event["cuda_memory_reserved_bytes"] > self.max_reserved_bytes
+        ):
+            raise RuntimeError(
+                "CUDA reserved memory exceeded hard limit: "
+                f"{event['cuda_memory_reserved_bytes']} > {self.max_reserved_bytes} bytes"
+            )
 
     def finish(self, backward_calls: int) -> None:
         if not self.events or self.events[-1]["completed_output_dimensions"] != self.d_model:

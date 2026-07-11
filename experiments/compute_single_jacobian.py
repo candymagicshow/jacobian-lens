@@ -1,8 +1,8 @@
-"""Compute and validate one Qwen3-4B layer-to-layer full Jacobian.
+"""Compute and validate one fixed-prompt Qwen3-4B full Jacobian.
 
-The runner is intentionally restricted to a single fixed prompt and the
-adjacent L34 -> L35 map. It calls jlens.jacobian_for_prompt directly and never
-fits a multi-prompt or multi-layer lens.
+The runner supports the validated adjacent L34 -> L35 baseline and the single
+long-path L24 -> L35 validation. It calls jlens.jacobian_for_prompt directly
+and never fits a multi-prompt or multi-layer lens.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ from experiments.single_jacobian_utils import (
     ESTIMATOR_VERSION,
     SELECTED_DIMENSIONS,
     ProgressCapture,
+    causal_position_spot_check,
     compare_full_matrices,
     compare_selected_rows,
     direct_estimator_rows,
@@ -53,6 +54,9 @@ from experiments.smoke_qwen4b import (
 
 DEFAULT_OUTPUT_DIR = Path("artifacts")
 DEFAULT_MANIFEST = Path("artifacts/manifests/qwen3_4b_single_jacobian.json")
+DEFAULT_BASELINE_MANIFEST = DEFAULT_MANIFEST
+LONG_PATH_MANIFEST = Path("artifacts/manifests/qwen3_4b_long_path_jacobian.json")
+CUDA_RESERVED_LIMIT_BYTES = 14 * 1024**3
 
 
 class RunLog:
@@ -87,7 +91,13 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--max-seq-len", type=int, default=64)
     parser.add_argument("--skip-first", type=int, default=16)
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
-    parser.add_argument("--manifest-path", type=Path, default=DEFAULT_MANIFEST)
+    parser.add_argument("--manifest-path", type=Path)
+    parser.add_argument(
+        "--baseline-manifest",
+        type=Path,
+        default=DEFAULT_BASELINE_MANIFEST,
+        help="validated L34->L35 manifest used to lock long-path inputs",
+    )
     return parser.parse_args(argv)
 
 
@@ -136,7 +146,11 @@ def compute_full_matrix(
 ) -> tuple[torch.Tensor, dict[str, Any]]:
     logger = logging.getLogger("jlens.fitting")
     old_level = logger.level
-    progress = ProgressCapture(dim_batch=dim_batch, d_model=model.d_model)
+    progress = ProgressCapture(
+        dim_batch=dim_batch,
+        d_model=model.d_model,
+        max_reserved_bytes=CUDA_RESERVED_LIMIT_BYTES,
+    )
     logger.addHandler(progress)
     logger.setLevel(logging.DEBUG)
     torch.cuda.reset_peak_memory_stats()
@@ -246,6 +260,14 @@ def _validate_fp16_result(result: dict[str, Any]) -> None:
         raise SmokeFailure("FP16 lens provenance was not preserved")
     if not result["wrong_model_provenance_rejected"]:
         raise SmokeFailure("wrong same-width model provenance was not rejected")
+    for key in (
+        "wrong_source_layer_rejected",
+        "wrong_target_layer_rejected",
+        "wrong_prompt_hash_rejected",
+        "missing_expected_provenance_rejected",
+    ):
+        if not result[key]:
+            raise SmokeFailure(f"independent load validation failed: {key}")
     matrix = result["matrix_round_trip"]
     if (
         not matrix["all_finite"]
@@ -266,19 +288,106 @@ def _validate_fp16_result(result: dict[str, Any]) -> None:
             raise SmokeFailure(f"FP16 residual-vector check failed for vector {index}")
 
 
+def _load_and_validate_baseline(
+    path: Path,
+    *,
+    prompt: str,
+    token_ids: list[int],
+    policy: dict[str, Any],
+    fingerprints: dict[str, Any],
+) -> dict[str, Any]:
+    path = path.expanduser().resolve()
+    baseline = json.loads(path.read_text(encoding="utf-8"))
+    if baseline.get("status") != "passed":
+        raise SmokeFailure(f"baseline manifest is not passed: {path}")
+    resolved = baseline.get("resolved_configuration", {})
+    if (resolved.get("source_layer"), resolved.get("target_layer")) != (34, 35):
+        raise SmokeFailure("baseline manifest is not the L34->L35 validation")
+    if resolved.get("prompt") != prompt:
+        raise SmokeFailure("prompt differs from the adjacent-layer baseline")
+    if baseline.get("token_ids") != token_ids:
+        raise SmokeFailure("token IDs differ from the adjacent-layer baseline")
+    if baseline.get("position_policy") != policy:
+        raise SmokeFailure("effective position policy differs from baseline")
+    prompt_hash = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+    provenance = baseline.get("provenance", {})
+    if provenance.get("prompt_sha256") != prompt_hash:
+        raise SmokeFailure("prompt hash differs from the adjacent-layer baseline")
+    if provenance.get("model_files_sha256") != fingerprints["model"]["sha256"]:
+        raise SmokeFailure("model files differ from the adjacent-layer baseline")
+    if provenance.get("tokenizer_sha256") != fingerprints["tokenizer"]["sha256"]:
+        raise SmokeFailure("tokenizer differs from the adjacent-layer baseline")
+    return baseline
+
+
+def _descriptive_baseline_comparison(
+    long_statistics: dict[str, Any],
+    long_resources: dict[str, Any],
+    baseline: dict[str, Any],
+) -> dict[str, Any]:
+    adjacent_statistics = baseline["matrix_statistics"]["4"]
+    adjacent_resources = baseline["resources"]["4"]
+    statistic_keys = (
+        "frobenius_norm",
+        "spectral_norm_power_iteration",
+        "diagonal_frobenius_energy_ratio",
+        "diagonal",
+        "row_l2_norm",
+        "column_l2_norm",
+        "exact_zero_fraction",
+    )
+    return {
+        "comparison_kind": "descriptive_only_no_elementwise_or_semantic_claim",
+        "long_path_l24_to_l35": {
+            **{key: long_statistics[key] for key in statistic_keys},
+            "wall_clock_seconds": long_resources["wall_clock_seconds"],
+            "cuda_peak_allocated_bytes": long_resources[
+                "cuda_peak_allocated_bytes"
+            ],
+            "cuda_peak_reserved_bytes": long_resources["cuda_peak_reserved_bytes"],
+        },
+        "adjacent_l34_to_l35": {
+            **{key: adjacent_statistics[key] for key in statistic_keys},
+            "wall_clock_seconds": adjacent_resources["wall_clock_seconds"],
+            "cuda_peak_allocated_bytes": adjacent_resources[
+                "cuda_peak_allocated_bytes"
+            ],
+            "cuda_peak_reserved_bytes": adjacent_resources[
+                "cuda_peak_reserved_bytes"
+            ],
+        },
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     model_path = _resolve_model_path(args.model_path)
     dim_batches = args.dim_batch or [1, 4]
-    if dim_batches != [1, 4]:
+    layer_pair = (args.source_layer, args.target_layer)
+    if layer_pair == (34, 35) and dim_batches == [1, 4]:
+        validation_mode = "adjacent_baseline"
+        primary_dim_batch = 1
+        default_manifest = DEFAULT_MANIFEST
+        artifact_stem = "qwen3_4b_prompt01_l34_to_l35"
+        log_filename = "qwen3_4b_single_jacobian.txt"
+    elif layer_pair == (24, 35) and dim_batches == [4]:
+        validation_mode = "long_path"
+        primary_dim_batch = 4
+        default_manifest = LONG_PATH_MANIFEST
+        artifact_stem = "qwen3_4b_prompt01_l24_to_l35"
+        log_filename = "qwen3_4b_long_path_jacobian.txt"
+    else:
         raise SmokeFailure(
-            f"this validation requires exactly --dim-batch 1 --dim-batch 4; got {dim_batches}"
+            "supported configurations are L34->L35 with dim batches [1, 4] "
+            f"or L24->L35 with [4]; got {layer_pair} with {dim_batches}"
         )
     output_dir = args.output_dir.expanduser().resolve()
-    manifest_path = args.manifest_path.expanduser().resolve()
-    log_path = output_dir / "logs" / "qwen3_4b_single_jacobian.txt"
+    manifest_path = (args.manifest_path or default_manifest).expanduser().resolve()
+    baseline_manifest_path = args.baseline_manifest.expanduser().resolve()
+    log_path = output_dir / "logs" / log_filename
     log = RunLog()
     resolved = {
+        "validation_mode": validation_mode,
         "model_path": str(model_path),
         "prompt": args.prompt,
         "dtype": "torch.bfloat16",
@@ -294,6 +403,9 @@ def main(argv: list[str] | None = None) -> int:
         "skip_first": args.skip_first,
         "output_dir": str(output_dir),
         "manifest_path": str(manifest_path),
+        "baseline_manifest_path": (
+            str(baseline_manifest_path) if validation_mode == "long_path" else None
+        ),
         "estimator_version": ESTIMATOR_VERSION,
     }
     log.emit("resolved_configuration", **resolved)
@@ -304,8 +416,6 @@ def main(argv: list[str] | None = None) -> int:
             raise SmokeFailure(
                 f"expected Qwen3-4B 36x2560, got {model.n_layers}x{model.d_model}"
             )
-        if (args.source_layer, args.target_layer) != (34, 35):
-            raise SmokeFailure("this task is restricted to source L34 and target L35")
         raw_ids = model.tokenizer(args.prompt, return_tensors="pt").input_ids.to(
             model.input_device
         )
@@ -316,12 +426,29 @@ def main(argv: list[str] | None = None) -> int:
         policy = position_policy(input_ids.shape[1], args.skip_first)
         log.emit("tokens_and_position_policy", token_rows=token_rows, policy=policy)
         git_state = _git_state()
+        baseline: dict[str, Any] | None = None
+        if validation_mode == "long_path":
+            baseline = _load_and_validate_baseline(
+                baseline_manifest_path,
+                prompt=args.prompt,
+                token_ids=input_ids[0].tolist(),
+                policy=policy,
+                fingerprints=fingerprints,
+            )
+            log.emit(
+                "baseline_lock_validated",
+                baseline_manifest=str(baseline_manifest_path),
+                token_ids_match=True,
+                prompt_hash_match=True,
+                position_policy_match=True,
+                model_fingerprint_match=True,
+                tokenizer_fingerprint_match=True,
+            )
 
         matrices: dict[int, torch.Tensor] = {}
         resources: dict[int, dict[str, Any]] = {}
         statistics: dict[int, dict[str, Any]] = {}
         selected_validation: dict[int, dict[str, Any]] = {}
-        reference_rows: dict[int, torch.Tensor] | None = None
         for dim_batch in dim_batches:
             matrix, resource = compute_full_matrix(
                 model,
@@ -341,16 +468,24 @@ def main(argv: list[str] | None = None) -> int:
                 "matrix_statistics", dim_batch=dim_batch, statistics=statistics[dim_batch]
             )
 
-            if reference_rows is None:
-                reference_rows = direct_estimator_rows(
-                    model,
-                    input_ids,
-                    source_layer=args.source_layer,
-                    target_layer=args.target_layer,
-                    source_positions=policy["source_positions"],
-                    target_positions=policy["target_positions"],
-                    output_dimensions=SELECTED_DIMENSIONS,
-                )
+            torch.cuda.reset_peak_memory_stats()
+            reference_started = time.perf_counter()
+            reference_rows = direct_estimator_rows(
+                model,
+                input_ids,
+                source_layer=args.source_layer,
+                target_layer=args.target_layer,
+                source_positions=policy["source_positions"],
+                target_positions=policy["target_positions"],
+                output_dimensions=SELECTED_DIMENSIONS,
+            )
+            reference_resources = {
+                "wall_clock_seconds": time.perf_counter() - reference_started,
+                "cuda_peak_allocated_bytes": torch.cuda.max_memory_allocated(),
+                "cuda_peak_reserved_bytes": torch.cuda.max_memory_reserved(),
+                "process_rss_bytes": psutil.Process().memory_info().rss,
+                "batch_replication": 1,
+            }
             comparisons = compare_selected_rows(matrix, reference_rows)
             validate_selected_rows(comparisons)
             selected_validation[dim_batch] = comparisons
@@ -360,33 +495,66 @@ def main(argv: list[str] | None = None) -> int:
                 output_dimensions=SELECTED_DIMENSIONS,
                 comparisons=comparisons,
                 thresholds={"relative_l2_limit": 0.02, "cosine_minimum": 0.999},
+                resources=reference_resources,
             )
-            if (
-                dim_batch == 1
-                and resource["cuda_peak_reserved_bytes"] > 14 * 1024**3
-            ):
+            if resource["cuda_peak_reserved_bytes"] > CUDA_RESERVED_LIMIT_BYTES:
                 raise SmokeFailure(
-                    "dim_batch=1 reserved more than 14 GiB; refusing to increase batch size"
+                    "CUDA reserved memory exceeded 14 GiB hard gate"
                 )
 
-        assembly_comparison = compare_full_matrices(
-            matrices[1],
-            matrices[4],
-            sample_rows=32,
-            seed=0,
-            selected_dimensions=SELECTED_DIMENSIONS,
-        )
-        validate_matrix_assembly(assembly_comparison)
-        log.emit(
-            "dim_batch_assembly_validation",
-            reference_dim_batch=1,
-            candidate_dim_batch=4,
-            comparison=assembly_comparison,
-            thresholds={
-                "relative_frobenius_limit": 0.02,
-                "flattened_cosine_minimum": 0.999,
-            },
-        )
+        assembly_comparison: dict[str, Any] | None = None
+        causal_check: dict[str, Any] | None = None
+        causal_resources: dict[str, Any] | None = None
+        baseline_comparison: dict[str, Any] | None = None
+        if validation_mode == "adjacent_baseline":
+            assembly_comparison = compare_full_matrices(
+                matrices[1],
+                matrices[4],
+                sample_rows=32,
+                seed=0,
+                selected_dimensions=SELECTED_DIMENSIONS,
+            )
+            validate_matrix_assembly(assembly_comparison)
+            log.emit(
+                "dim_batch_assembly_validation",
+                reference_dim_batch=1,
+                candidate_dim_batch=4,
+                comparison=assembly_comparison,
+                thresholds={
+                    "relative_frobenius_limit": 0.02,
+                    "flattened_cosine_minimum": 0.999,
+                },
+            )
+        else:
+            torch.cuda.reset_peak_memory_stats()
+            causal_started = time.perf_counter()
+            causal_check = causal_position_spot_check(
+                model,
+                input_ids,
+                source_layer=args.source_layer,
+                target_layer=args.target_layer,
+                target_positions=[15, 22, 30],
+            )
+            causal_resources = {
+                "wall_clock_seconds": time.perf_counter() - causal_started,
+                "cuda_peak_allocated_bytes": torch.cuda.max_memory_allocated(),
+                "cuda_peak_reserved_bytes": torch.cuda.max_memory_reserved(),
+                "process_rss_bytes": psutil.Process().memory_info().rss,
+                "batch_replication": 1,
+            }
+            log.emit(
+                "causal_position_spot_check",
+                result=causal_check,
+                resources=causal_resources,
+            )
+            assert baseline is not None
+            baseline_comparison = _descriptive_baseline_comparison(
+                statistics[4], resources[4], baseline
+            )
+            log.emit(
+                "adjacent_layer_baseline_descriptive_comparison",
+                comparison=baseline_comparison,
+            )
 
         provenance = _build_provenance(
             model_path=model_path,
@@ -397,7 +565,7 @@ def main(argv: list[str] | None = None) -> int:
             source_layer=args.source_layer,
             target_layer=args.target_layer,
             max_seq_len=args.max_seq_len,
-            dim_batch=1,
+            dim_batch=primary_dim_batch,
             hidden_size=model.d_model,
             git_commit=git_state["commit"],
         )
@@ -406,8 +574,8 @@ def main(argv: list[str] | None = None) -> int:
         jacobian_dir.mkdir(parents=True, exist_ok=True)
         lens_dir.mkdir(parents=True, exist_ok=True)
         fp32_paths = {
-            1: jacobian_dir / "qwen3_4b_prompt01_l34_to_l35_db1_fp32.pt",
-            4: jacobian_dir / "qwen3_4b_prompt01_l34_to_l35_db4_fp32.pt",
+            dim_batch: jacobian_dir / f"{artifact_stem}_db{dim_batch}_fp32.pt"
+            for dim_batch in dim_batches
         }
         for dim_batch, path in fp32_paths.items():
             artifact_provenance = {**provenance, "dim_batch": dim_batch}
@@ -419,9 +587,9 @@ def main(argv: list[str] | None = None) -> int:
                 path,
             )
             resources[dim_batch]["output_file_size_bytes"] = path.stat().st_size
-        lens_path = lens_dir / "qwen3_4b_prompt01_l34_to_l35_fp16.pt"
+        lens_path = lens_dir / f"{artifact_stem}_fp16.pt"
         lens = jlens.JacobianLens(
-            {args.source_layer: matrices[1]},
+            {args.source_layer: matrices[primary_dim_batch]},
             n_prompts=1,
             d_model=model.d_model,
             provenance=provenance,
@@ -446,16 +614,14 @@ def main(argv: list[str] | None = None) -> int:
             "selected_row_validation": {
                 str(k): v for k, v in selected_validation.items()
             },
-            "dim_batch_assembly_validation": assembly_comparison,
             "provenance": provenance,
             "artifacts": {
-                "fp32_dim_batch_1": {
-                    "path": str(fp32_paths[1]),
-                    "size_bytes": fp32_paths[1].stat().st_size,
-                },
-                "fp32_dim_batch_4": {
-                    "path": str(fp32_paths[4]),
-                    "size_bytes": fp32_paths[4].stat().st_size,
+                **{
+                    f"fp32_dim_batch_{dim_batch}": {
+                        "path": str(path),
+                        "size_bytes": path.stat().st_size,
+                    }
+                    for dim_batch, path in fp32_paths.items()
                 },
                 "fp16_lens": {
                     "path": str(lens_path),
@@ -465,6 +631,13 @@ def main(argv: list[str] | None = None) -> int:
                 "log": {"path": str(log_path)},
             },
         }
+        if assembly_comparison is not None:
+            summary["dim_batch_assembly_validation"] = assembly_comparison
+        if causal_check is not None:
+            summary["causal_position_spot_check"] = causal_check
+            summary["causal_position_resources"] = causal_resources
+        if baseline_comparison is not None:
+            summary["adjacent_layer_baseline_comparison"] = baseline_comparison
         _write_manifest(manifest_path, summary)
 
         completed = subprocess.run(
@@ -475,7 +648,7 @@ def main(argv: list[str] | None = None) -> int:
                 "--lens-path",
                 str(lens_path),
                 "--fp32-path",
-                str(fp32_paths[1]),
+                str(fp32_paths[primary_dim_batch]),
                 "--manifest-path",
                 str(manifest_path),
             ],
@@ -493,6 +666,9 @@ def main(argv: list[str] | None = None) -> int:
         summary["independent_load_validation"] = load_validation
         _write_manifest(manifest_path, summary)
         return 0
+    except Exception as exc:
+        log.emit("failure", exception_type=type(exc).__name__, message=str(exc))
+        raise
     finally:
         log.write(log_path)
 

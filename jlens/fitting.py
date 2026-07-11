@@ -201,7 +201,9 @@ def jacobian_for_prompt(
                     rows.cpu()
                 )
             del grads
-            if pass_idx % 100 == 0 or pass_idx == n_passes - 1:
+            # Emit telemetry every 32 backward calls. For the validated
+            # dim_batch=4 path this is exactly every 128 output dimensions.
+            if (pass_idx + 1) % 32 == 0 or pass_idx == n_passes - 1:
                 logger.debug(
                     "    pass %d/%d (dims %d-%d)",
                     pass_idx + 1,
