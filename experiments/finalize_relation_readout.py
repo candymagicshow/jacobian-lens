@@ -29,6 +29,30 @@ def main() -> int:
     if manifest.get("status") != "passed":
         raise ValueError("cannot finalize a failed relation-readout manifest")
     old_decision = manifest["go_no_go"]
+    log_path = Path(manifest["outputs"]["log"])
+    log_events = (
+        [
+            json.loads(line)
+            for line in log_path.read_text(encoding="utf-8").splitlines()
+        ]
+        if log_path.exists()
+        else []
+    )
+    run_complete = next(
+        (
+            event
+            for event in log_events
+            if event.get("event") == "relation_readout_complete"
+        ),
+        None,
+    )
+    original_classification = (
+        run_complete["classification"]
+        if run_complete is not None
+        else manifest.get("posthoc_decision_review", {}).get(
+            "original_classification", old_decision["classification"]
+        )
+    )
     new_decision = _classify(
         manifest["paired_bootstrap"],
         manifest["relation_margin_vs_zero"],
@@ -40,6 +64,7 @@ def main() -> int:
     manifest["posthoc_decision_review"] = {
         "created_at_utc": datetime.now(UTC).isoformat(),
         "git": _git_state(),
+        "original_classification": original_classification,
         "previous_classification": old_decision["classification"],
         "classification": new_decision["classification"],
         "reason": (
@@ -65,10 +90,10 @@ def main() -> int:
     if not manifest["posthoc_decision_review"]["summary_csv_sha256_verified"]:
         raise ValueError("summary CSV hash mismatch")
     _write_manifest(path, manifest)
-    log_path = Path(manifest["outputs"]["log"])
     event = {
         "event": "relation_readout_decision_reviewed",
         "created_at_utc": manifest["posthoc_decision_review"]["created_at_utc"],
+        "original_classification": original_classification,
         "previous_classification": old_decision["classification"],
         "classification": new_decision["classification"],
         "metrics_recomputed": False,
