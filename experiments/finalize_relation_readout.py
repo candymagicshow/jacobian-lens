@@ -65,6 +65,23 @@ def main() -> int:
     if not manifest["posthoc_decision_review"]["summary_csv_sha256_verified"]:
         raise ValueError("summary CSV hash mismatch")
     _write_manifest(path, manifest)
+    log_path = Path(manifest["outputs"]["log"])
+    event = {
+        "event": "relation_readout_decision_reviewed",
+        "created_at_utc": manifest["posthoc_decision_review"]["created_at_utc"],
+        "previous_classification": old_decision["classification"],
+        "classification": new_decision["classification"],
+        "metrics_recomputed": False,
+    }
+    existing = []
+    if log_path.exists():
+        existing = [
+            line
+            for line in log_path.read_text(encoding="utf-8").splitlines()
+            if json.loads(line).get("event") != "relation_readout_decision_reviewed"
+        ]
+    existing.append(json.dumps(event, ensure_ascii=False))
+    log_path.write_text("\n".join(existing) + "\n", encoding="utf-8")
     print(
         json.dumps(
             {
