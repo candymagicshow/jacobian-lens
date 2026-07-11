@@ -449,7 +449,10 @@ def render_control_prompt(
         else:
             raise ValueError(f"unknown input control: {control_type}")
         body = a_text + template["between_a_b"] + b_text + template["bridge"]
-    raw_prompt = template["prefix"] + body
+    # A trailing separator space is absorbed into C's lexical token in the full
+    # prompt.  Strip it here so the control ends on the identical bridge token
+    # instead of creating a standalone whitespace token.
+    raw_prompt = (template["prefix"] + body).rstrip()
     token_ids = tokenizer(raw_prompt, add_special_tokens=False).input_ids
     if not token_ids:
         raise ValueError("control prompt tokenization is empty")

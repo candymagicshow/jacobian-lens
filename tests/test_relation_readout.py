@@ -166,6 +166,10 @@ def test_control_prompt_generation_and_reversal(frozen_data):
     assert "cats" not in a_only["raw_prompt"]
     assert "walked" in mismatch["raw_prompt"]
     assert all(
+        not control["raw_prompt"].endswith(" ")
+        for control in (source, reverse, a_only, mismatch)
+    )
+    assert all(
         control["readout_position"] == len(control["token_ids"]) - 1
         for control in (source, reverse, a_only, mismatch)
     )
