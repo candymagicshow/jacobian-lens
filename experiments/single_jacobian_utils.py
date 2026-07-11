@@ -240,6 +240,72 @@ def validate_selected_rows(
             )
 
 
+def compare_full_matrices(
+    reference: torch.Tensor,
+    candidate: torch.Tensor,
+    *,
+    sample_rows: int = 32,
+    seed: int = 0,
+    selected_dimensions: list[int] | None = None,
+) -> dict[str, Any]:
+    reference = reference.float()
+    candidate = candidate.float()
+    if reference.shape != candidate.shape:
+        raise ValueError(
+            f"matrix shape mismatch: {tuple(reference.shape)} vs {tuple(candidate.shape)}"
+        )
+    difference = candidate - reference
+    denominator = reference.norm().clamp_min(torch.finfo(torch.float32).tiny)
+    generator = torch.Generator(device="cpu").manual_seed(seed)
+    count = min(sample_rows, reference.shape[0])
+    sampled = torch.randperm(reference.shape[0], generator=generator)[:count].tolist()
+    sampled_metrics = {
+        str(row): compare_vector_rows(candidate[row], reference[row]) for row in sampled
+    }
+    selected_metrics = {
+        str(row): compare_vector_rows(candidate[row], reference[row])
+        for row in (selected_dimensions or [])
+    }
+    return {
+        "shape": list(reference.shape),
+        "all_finite": bool(
+            torch.isfinite(reference).all() and torch.isfinite(candidate).all()
+        ),
+        "maximum_absolute_error": difference.abs().max().item(),
+        "mean_absolute_error": difference.abs().mean().item(),
+        "relative_frobenius_error": (difference.norm() / denominator).item(),
+        "flattened_cosine_similarity": torch.nn.functional.cosine_similarity(
+            reference.flatten(), candidate.flatten(), dim=0
+        ).item(),
+        "sample_seed": seed,
+        "sampled_rows": sampled,
+        "sampled_row_metrics": sampled_metrics,
+        "selected_row_metrics": selected_metrics,
+    }
+
+
+def validate_matrix_assembly(
+    comparison: dict[str, Any],
+    *,
+    relative_frobenius_limit: float = 0.02,
+    cosine_minimum: float = 0.999,
+) -> None:
+    if not comparison["all_finite"]:
+        raise ValueError("matrix assembly comparison contains NaN/Inf")
+    if (
+        comparison["relative_frobenius_error"] > relative_frobenius_limit
+        or comparison["flattened_cosine_similarity"] < cosine_minimum
+    ):
+        raise ValueError(
+            "dim_batch assembly failed: relative Frobenius="
+            f"{comparison['relative_frobenius_error']:.3e}, cosine="
+            f"{comparison['flattened_cosine_similarity']:.6f}"
+        )
+    for row, metrics in comparison["sampled_row_metrics"].items():
+        if not metrics["all_finite"]:
+            raise ValueError(f"sampled row {row} contains NaN/Inf")
+
+
 @dataclass
 class ProgressCapture(logging.Handler):
     """Capture the estimator's existing DEBUG progress records plus resources."""

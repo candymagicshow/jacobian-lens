@@ -25,10 +25,12 @@ from experiments.single_jacobian_utils import (
     ESTIMATOR_VERSION,
     SELECTED_DIMENSIONS,
     ProgressCapture,
+    compare_full_matrices,
     compare_selected_rows,
     direct_estimator_rows,
     matrix_statistics,
     position_policy,
+    validate_matrix_assembly,
     validate_selected_rows,
 )
 from experiments.smoke_qwen4b import (
@@ -285,6 +287,25 @@ def main(argv: list[str] | None = None) -> int:
                 thresholds={"relative_l2_limit": 0.02, "cosine_minimum": 0.999},
             )
 
+        assembly_comparison = compare_full_matrices(
+            matrices[1],
+            matrices[4],
+            sample_rows=32,
+            seed=0,
+            selected_dimensions=SELECTED_DIMENSIONS,
+        )
+        validate_matrix_assembly(assembly_comparison)
+        log.emit(
+            "dim_batch_assembly_validation",
+            reference_dim_batch=1,
+            candidate_dim_batch=4,
+            comparison=assembly_comparison,
+            thresholds={
+                "relative_frobenius_limit": 0.02,
+                "flattened_cosine_minimum": 0.999,
+            },
+        )
+
         # Later commits add independent-row, assembly, and persistence gates.
         summary = {
             "status": "assembly_computed_pending_validation",
@@ -301,6 +322,7 @@ def main(argv: list[str] | None = None) -> int:
             "selected_row_validation": {
                 str(k): v for k, v in selected_validation.items()
             },
+            "dim_batch_assembly_validation": assembly_comparison,
         }
         manifest_path.parent.mkdir(parents=True, exist_ok=True)
         manifest_path.write_text(

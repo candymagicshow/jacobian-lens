@@ -1,10 +1,12 @@
 import torch
 
 from experiments.single_jacobian_utils import (
+    compare_full_matrices,
     compare_selected_rows,
     direct_estimator_rows,
     matrix_statistics,
     position_policy,
+    validate_matrix_assembly,
     validate_selected_rows,
 )
 from jlens.fitting import jacobian_for_prompt
@@ -63,3 +65,33 @@ def test_full_matrix_rows_match_independent_direct_autograd():
         comparisons, relative_l2_limit=1e-6, cosine_minimum=0.999999
     )
     assert all(metrics["maximum_absolute_error"] == 0 for metrics in comparisons.values())
+
+
+def test_dim_batch_full_matrix_assembly_matches():
+    model = TinyDecoder(n_layers=4, d_model=8)
+    for parameter in model.parameters():
+        parameter.requires_grad_(False)
+    prompt = "the quick brown fox jumps over the lazy dog"
+    matrices = {}
+    for dim_batch in (1, 4):
+        matrices[dim_batch] = jacobian_for_prompt(
+            model,
+            prompt,
+            source_layers=[2],
+            target_layer=3,
+            dim_batch=dim_batch,
+            max_seq_len=48,
+            skip_first=4,
+        )[0][2]
+    comparison = compare_full_matrices(
+        matrices[1],
+        matrices[4],
+        sample_rows=8,
+        seed=0,
+        selected_dimensions=[0, 2, 5, 7],
+    )
+    validate_matrix_assembly(
+        comparison, relative_frobenius_limit=1e-6, cosine_minimum=0.999999
+    )
+    assert comparison["maximum_absolute_error"] == 0.0
+    assert comparison["relative_frobenius_error"] == 0.0
