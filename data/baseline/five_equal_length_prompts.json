@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "tokenizer_policy": {
+    "force_bos": false,
+    "max_seq_len": 64,
+    "skip_first": 16,
+    "required_token_count": 45,
+    "source_positions": [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43],
+    "target_positions": [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43],
+    "source_position_count": 28,
+    "target_position_count": 28,
+    "target_reduction": "sum",
+    "source_reduction": "mean"
+  },
+  "prompts": [
+    {
+      "prompt_id": "neutral-01",
+      "raw_text": "Early on Saturday, the neighborhood library opened its windows while volunteers arranged returned books, checked the reading lamps, watered several plants, and prepared a simple notice about the afternoon schedule for visitors arriving after lunch from nearby streets daily.",
+      "token_ids": [41198, 389, 7728, 11, 279, 12534, 6733, 8930, 1181, 11030, 1393, 23010, 27802, 5927, 6467, 11, 10067, 279, 5290, 49452, 11, 3015, 291, 3807, 10779, 11, 323, 10030, 264, 4285, 5293, 911, 279, 13354, 9700, 369, 15255, 32011, 1283, 15786, 504, 14046, 14371, 7298, 13],
+      "decoded_fragments": ["Early", " on", " Saturday", ",", " the", " neighborhood", " library", " opened", " its", " windows", " while", " volunteers", " arranged", " returned", " books", ",", " checked", " the", " reading", " lamps", ",", " water", "ed", " several", " plants", ",", " and", " prepared", " a", " simple", " notice", " about", " the", " afternoon", " schedule", " for", " visitors", " arriving", " after", " lunch", " from", " nearby", " streets", " daily", "."],
+      "token_count": 45,
+      "raw_text_sha256": "89455c91c453606105b50c299df95f3963830b750acde8d7766701973a45efe7",
+      "token_ids_sha256": "2f2e98afe789efdce0dde386fd44d8bf12acf829b1a9db43fc3ee96700d5e572"
+    },
+    {
+      "prompt_id": "neutral-02",
+      "raw_text": "A small ferry crossed the harbor in calm weather as passengers watched fishing boats, distant warehouses, and pale clouds moving above the hills, while the crew completed routine checks before reaching the next quiet terminal beside the old nearby market district.",
+      "token_ids": [32, 2613, 51550, 27031, 279, 56411, 304, 19300, 9104, 438, 22172, 15384, 19948, 31631, 11, 28727, 82173, 11, 323, 27539, 29514, 7218, 3403, 279, 34131, 11, 1393, 279, 13627, 8145, 14021, 12341, 1573, 18739, 279, 1790, 11340, 15022, 29388, 279, 2310, 14046, 3081, 9290, 13],
+      "decoded_fragments": ["A", " small", " ferry", " crossed", " the", " harbor", " in", " calm", " weather", " as", " passengers", " watched", " fishing", " boats", ",", " distant", " warehouses", ",", " and", " pale", " clouds", " moving", " above", " the", " hills", ",", " while", " the", " crew", " completed", " routine", " checks", " before", " reaching", " the", " next", " quiet", " terminal", " beside", " the", " old", " nearby", " market", " district", "."],
+      "token_count": 45,
+      "raw_text_sha256": "1c8c5e382a4238d6556b8d3651ab36820d4edb940043d79e992155b6f2c66de0",
+      "token_ids_sha256": "72855003ac330f3cec1b88e773aa3e34c56553877d4b06d345ce82d47c53d778"
+    },
+    {
+      "prompt_id": "neutral-03",
+      "raw_text": "Near the community garden, several residents repaired a wooden fence, cleared fallen leaves from the paths, labeled new seedlings, and shared warm tea before packing their tools at the end of the mild autumn morning near the main gate.",
+      "token_ids": [51962, 279, 3942, 13551, 11, 3807, 10826, 51734, 264, 22360, 24650, 11, 22949, 20866, 10901, 504, 279, 12716, 11, 29829, 501, 10320, 18812, 11, 323, 6094, 8205, 15243, 1573, 35713, 862, 7375, 518, 279, 835, 315, 279, 23034, 41674, 6556, 3143, 279, 1887, 18126, 13],
+      "decoded_fragments": ["Near", " the", " community", " garden", ",", " several", " residents", " repaired", " a", " wooden", " fence", ",", " cleared", " fallen", " leaves", " from", " the", " paths", ",", " labeled", " new", " seed", "lings", ",", " and", " shared", " warm", " tea", " before", " packing", " their", " tools", " at", " the", " end", " of", " the", " mild", " autumn", " morning", " near", " the", " main", " gate", "."],
+      "token_count": 45,
+      "raw_text_sha256": "ed951c0431505d7c165cd6efb56dc38a67f8180d2e504a175a257768a47683ea",
+      "token_ids_sha256": "3f151d7827435adba8563e55dda014a67cabc9fb2e96c272efbdc6a553c4daf0"
+    },
+    {
+      "prompt_id": "neutral-04",
+      "raw_text": "After a brief rain, the station manager walked along the platforms, inspected the signs, spoke with two maintenance workers, and recorded minor repairs that could be completed before the final commuter trains arrived that evening under the clear station lights.",
+      "token_ids": [6025, 264, 9814, 11174, 11, 279, 8056, 6645, 14858, 3156, 279, 15409, 11, 61784, 279, 11929, 11, 12290, 448, 1378, 13404, 7337, 11, 323, 12433, 8922, 30186, 429, 1410, 387, 8145, 1573, 279, 1590, 88003, 27688, 11465, 429, 11458, 1212, 279, 2797, 8056, 12711, 13],
+      "decoded_fragments": ["After", " a", " brief", " rain", ",", " the", " station", " manager", " walked", " along", " the", " platforms", ",", " inspected", " the", " signs", ",", " spoke", " with", " two", " maintenance", " workers", ",", " and", " recorded", " minor", " repairs", " that", " could", " be", " completed", " before", " the", " final", " commuter", " trains", " arrived", " that", " evening", " under", " the", " clear", " station", " lights", "."],
+      "token_count": 45,
+      "raw_text_sha256": "9adf69753dd8befdeed8d79e84c43d3cbb788235757e7e5f7bf0bb8705352179",
+      "token_ids_sha256": "cec142bb8b47cb75a18d874699ba4bb203365576d06db82579fb1e3da39a66f7"
+    },
+    {
+      "prompt_id": "neutral-05",
+      "raw_text": "Along the riverside path, a city worker counted benches, photographed damaged railings, noted areas where gravel had washed away, and marked several trees that needed inspection before the next scheduled maintenance visit after several days of steady rain.",
+      "token_ids": [49809, 279, 35517, 577, 1815, 11, 264, 3283, 11864, 29994, 78409, 11, 56203, 20123, 13569, 819, 11, 10342, 5671, 1380, 41523, 1030, 37493, 3123, 11, 323, 12864, 3807, 12408, 429, 4362, 25683, 1573, 279, 1790, 13537, 13404, 3947, 1283, 3807, 2849, 315, 24020, 11174, 13],
+      "decoded_fragments": ["Along", " the", " rivers", "ide", " path", ",", " a", " city", " worker", " counted", " benches", ",", " photographed", " damaged", " rail", "ings", ",", " noted", " areas", " where", " gravel", " had", " washed", " away", ",", " and", " marked", " several", " trees", " that", " needed", " inspection", " before", " the", " next", " scheduled", " maintenance", " visit", " after", " several", " days", " of", " steady", " rain", "."],
+      "token_count": 45,
+      "raw_text_sha256": "1f99cd32719ba48811c49005e6d931f7ea2097506815ca2114a843ec9b4ed9c0",
+      "token_ids_sha256": "0a01d6ba3a5bbcbab120a287b18559137531d09449e969b9b8a7b572c0f3189f"
+    }
+  ]
+}
