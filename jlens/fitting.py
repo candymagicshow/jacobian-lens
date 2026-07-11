@@ -235,6 +235,7 @@ def fit(
     checkpoint_path: str | None = None,
     checkpoint_every: int | None = 1,
     resume: bool = True,
+    skip_invalid_prompts: bool = True,
 ) -> JacobianLens:
     """Fit ``J_l`` over a list of prompts and return a :class:`JacobianLens`.
 
@@ -259,6 +260,10 @@ def fit(
             checkpoint can be large (``len(source_layers) * d_model**2 * 4``
             bytes), so raise this for large models.
         resume: If ``True`` and ``checkpoint_path`` exists, resume from it.
+        skip_invalid_prompts: Preserve the historical behavior of logging and
+            skipping prompts rejected by the estimator. Experiment runners
+            that freeze exact prompt/token policies can set this to ``False``
+            so any rejection aborts immediately.
 
     Returns:
         The fitted :class:`JacobianLens`.
@@ -344,6 +349,8 @@ def fit(
                 skip_first=skip_first,
             )
         except ValueError as exc:
+            if not skip_invalid_prompts:
+                raise
             logger.warning("  skipping prompt %d: %s", prompt_idx, exc)
             next_idx = prompt_idx + 1
             continue

@@ -16,3 +16,5 @@ slice*.html
 slices/
 artifacts/checkpoints/
 artifacts/evaluations/*.jsonl
+artifacts/manifests/qwen3_4b_semantic_shard_*.json
+artifacts/logs/qwen3_4b_semantic_shard_*.txt

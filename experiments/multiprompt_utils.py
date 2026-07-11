@@ -315,6 +315,8 @@ def fit_with_provenance(
     skip_first: int,
     checkpoint_path: Path | None = None,
     resume: bool = True,
+    checkpoint_every: int | None = 1,
+    skip_invalid_prompts: bool = True,
 ) -> JacobianLens:
     """Experiment-level fit wrapper with exact checkpoint provenance."""
     if provenance is None:
@@ -342,8 +344,9 @@ def fit_with_provenance(
         max_seq_len=max_seq_len,
         skip_first=skip_first,
         checkpoint_path=checkpoint_string,
-        checkpoint_every=1,
+        checkpoint_every=checkpoint_every,
         resume=resume,
+        skip_invalid_prompts=skip_invalid_prompts,
     )
     lens.provenance = deepcopy(provenance)
     return lens
