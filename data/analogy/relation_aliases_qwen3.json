@@ -1,0 +1,531 @@
+{
+  "schema_version": 1,
+  "tokenizer_sha256": "4ea06260cd5ecaed0314d04ae5efe892fd1b5b05934a1af7d4c6dcb20cd9f6e8",
+  "freeze_policy": {
+    "raw_and_leading_space_forms_checked": true,
+    "only_complete_single_token_forms_accepted": true,
+    "token_ids_deduplicated_within_relation": true,
+    "token_ids_disjoint_across_relations": true,
+    "frozen_before_model_or_lens_output": true,
+    "no_posthoc_synonyms": true
+  },
+  "relations": {
+    "plural": {
+      "semantic_candidates": [
+        "plural"
+      ],
+      "candidates": [
+        {
+          "text": "plural",
+          "raw_token_ids": [
+            66546
+          ],
+          "raw_fragments": [
+            "plural"
+          ],
+          "leading_space_token_ids": [
+            38498
+          ],
+          "leading_space_fragments": [
+            " plural"
+          ],
+          "accepted_single_token_forms": [
+            {
+              "form": "raw",
+              "text": "plural",
+              "token_id": 66546,
+              "fragment": "plural"
+            },
+            {
+              "form": "leading_space",
+              "text": " plural",
+              "token_id": 38498,
+              "fragment": " plural"
+            }
+          ],
+          "alias_sha256": "eceb4b1a4b7a6fac5388f3262094fa7e192b2b1bad3c60f30bc7d446ac5f75b8"
+        }
+      ],
+      "primary_alias_tokens": [
+        {
+          "form": "raw",
+          "text": "plural",
+          "token_id": 66546,
+          "fragment": "plural"
+        },
+        {
+          "form": "leading_space",
+          "text": " plural",
+          "token_id": 38498,
+          "fragment": " plural"
+        }
+      ],
+      "primary_token_ids": [
+        66546,
+        38498
+      ],
+      "full_vocabulary_rank_available": true,
+      "six_way_score_available": true
+    },
+    "past": {
+      "semantic_candidates": [
+        "past",
+        "tense"
+      ],
+      "candidates": [
+        {
+          "text": "past",
+          "raw_token_ids": [
+            52420
+          ],
+          "raw_fragments": [
+            "past"
+          ],
+          "leading_space_token_ids": [
+            3267
+          ],
+          "leading_space_fragments": [
+            " past"
+          ],
+          "accepted_single_token_forms": [
+            {
+              "form": "raw",
+              "text": "past",
+              "token_id": 52420,
+              "fragment": "past"
+            },
+            {
+              "form": "leading_space",
+              "text": " past",
+              "token_id": 3267,
+              "fragment": " past"
+            }
+          ],
+          "alias_sha256": "652b12ec429110d2f19d6ee39c4411c5d80b54307da45ff84a5fb3e63fa88d79"
+        },
+        {
+          "text": "tense",
+          "raw_token_ids": [
+            83,
+            1117
+          ],
+          "raw_fragments": [
+            "t",
+            "ense"
+          ],
+          "leading_space_token_ids": [
+            42687
+          ],
+          "leading_space_fragments": [
+            " tense"
+          ],
+          "accepted_single_token_forms": [
+            {
+              "form": "leading_space",
+              "text": " tense",
+              "token_id": 42687,
+              "fragment": " tense"
+            }
+          ],
+          "alias_sha256": "8b0ae5702308337ebb7f9e928a4111c84f7b59574c93559e7f640ccdd28cb318"
+        }
+      ],
+      "primary_alias_tokens": [
+        {
+          "form": "raw",
+          "text": "past",
+          "token_id": 52420,
+          "fragment": "past"
+        },
+        {
+          "form": "leading_space",
+          "text": " past",
+          "token_id": 3267,
+          "fragment": " past"
+        },
+        {
+          "form": "leading_space",
+          "text": " tense",
+          "token_id": 42687,
+          "fragment": " tense"
+        }
+      ],
+      "primary_token_ids": [
+        52420,
+        3267,
+        42687
+      ],
+      "full_vocabulary_rank_available": true,
+      "six_way_score_available": true
+    },
+    "gerund": {
+      "semantic_candidates": [
+        "gerund",
+        "ing"
+      ],
+      "candidates": [
+        {
+          "text": "gerund",
+          "raw_token_ids": [
+            1389,
+            1241
+          ],
+          "raw_fragments": [
+            "ger",
+            "und"
+          ],
+          "leading_space_token_ids": [
+            17239,
+            1241
+          ],
+          "leading_space_fragments": [
+            " ger",
+            "und"
+          ],
+          "accepted_single_token_forms": [],
+          "alias_sha256": "d9c82ca2bf712bce58cdeef35df52883e90056059bf5f72fa37282509d83ae10"
+        },
+        {
+          "text": "ing",
+          "raw_token_ids": [
+            287
+          ],
+          "raw_fragments": [
+            "ing"
+          ],
+          "leading_space_token_ids": [
+            6749
+          ],
+          "leading_space_fragments": [
+            " ing"
+          ],
+          "accepted_single_token_forms": [
+            {
+              "form": "raw",
+              "text": "ing",
+              "token_id": 287,
+              "fragment": "ing"
+            },
+            {
+              "form": "leading_space",
+              "text": " ing",
+              "token_id": 6749,
+              "fragment": " ing"
+            }
+          ],
+          "alias_sha256": "775421b9af3f55840661ef289edf9e5ed920aa2d1975340ee491a106babc72fd"
+        }
+      ],
+      "primary_alias_tokens": [
+        {
+          "form": "raw",
+          "text": "ing",
+          "token_id": 287,
+          "fragment": "ing"
+        },
+        {
+          "form": "leading_space",
+          "text": " ing",
+          "token_id": 6749,
+          "fragment": " ing"
+        }
+      ],
+      "primary_token_ids": [
+        287,
+        6749
+      ],
+      "full_vocabulary_rank_available": true,
+      "six_way_score_available": true
+    },
+    "comparative": {
+      "semantic_candidates": [
+        "comparative",
+        "more"
+      ],
+      "candidates": [
+        {
+          "text": "comparative",
+          "raw_token_ids": [
+            874,
+            1732,
+            1388
+          ],
+          "raw_fragments": [
+            "com",
+            "par",
+            "ative"
+          ],
+          "leading_space_token_ids": [
+            54294
+          ],
+          "leading_space_fragments": [
+            " comparative"
+          ],
+          "accepted_single_token_forms": [
+            {
+              "form": "leading_space",
+              "text": " comparative",
+              "token_id": 54294,
+              "fragment": " comparative"
+            }
+          ],
+          "alias_sha256": "8fd425edc0a32a0d5e0fb092361aed5190a827b353a9fb2b6ffb0c324f688f52"
+        },
+        {
+          "text": "more",
+          "raw_token_ids": [
+            6384
+          ],
+          "raw_fragments": [
+            "more"
+          ],
+          "leading_space_token_ids": [
+            803
+          ],
+          "leading_space_fragments": [
+            " more"
+          ],
+          "accepted_single_token_forms": [
+            {
+              "form": "raw",
+              "text": "more",
+              "token_id": 6384,
+              "fragment": "more"
+            },
+            {
+              "form": "leading_space",
+              "text": " more",
+              "token_id": 803,
+              "fragment": " more"
+            }
+          ],
+          "alias_sha256": "795961f3cf4938d0d5d98cff8b8ba1f2b57517c63f25645667747c8ac05e4af8"
+        }
+      ],
+      "primary_alias_tokens": [
+        {
+          "form": "leading_space",
+          "text": " comparative",
+          "token_id": 54294,
+          "fragment": " comparative"
+        },
+        {
+          "form": "raw",
+          "text": "more",
+          "token_id": 6384,
+          "fragment": "more"
+        },
+        {
+          "form": "leading_space",
+          "text": " more",
+          "token_id": 803,
+          "fragment": " more"
+        }
+      ],
+      "primary_token_ids": [
+        54294,
+        6384,
+        803
+      ],
+      "full_vocabulary_rank_available": true,
+      "six_way_score_available": true
+    },
+    "superlative": {
+      "semantic_candidates": [
+        "superlative",
+        "most",
+        "maximum"
+      ],
+      "candidates": [
+        {
+          "text": "superlative",
+          "raw_token_ids": [
+            9522,
+            75,
+            1388
+          ],
+          "raw_fragments": [
+            "super",
+            "l",
+            "ative"
+          ],
+          "leading_space_token_ids": [
+            2256,
+            75,
+            1388
+          ],
+          "leading_space_fragments": [
+            " super",
+            "l",
+            "ative"
+          ],
+          "accepted_single_token_forms": [],
+          "alias_sha256": "9037d13f8c4a82ee3034a9209aed2d2a1c16454663420c83369e16400e725ce3"
+        },
+        {
+          "text": "most",
+          "raw_token_ids": [
+            3562
+          ],
+          "raw_fragments": [
+            "most"
+          ],
+          "leading_space_token_ids": [
+            1429
+          ],
+          "leading_space_fragments": [
+            " most"
+          ],
+          "accepted_single_token_forms": [
+            {
+              "form": "raw",
+              "text": "most",
+              "token_id": 3562,
+              "fragment": "most"
+            },
+            {
+              "form": "leading_space",
+              "text": " most",
+              "token_id": 1429,
+              "fragment": " most"
+            }
+          ],
+          "alias_sha256": "4975a8be36cbe34970963db7375e8f941b143db40353f6dc44e68920f430460f"
+        },
+        {
+          "text": "maximum",
+          "raw_token_ids": [
+            39187
+          ],
+          "raw_fragments": [
+            "maximum"
+          ],
+          "leading_space_token_ids": [
+            7192
+          ],
+          "leading_space_fragments": [
+            " maximum"
+          ],
+          "accepted_single_token_forms": [
+            {
+              "form": "raw",
+              "text": "maximum",
+              "token_id": 39187,
+              "fragment": "maximum"
+            },
+            {
+              "form": "leading_space",
+              "text": " maximum",
+              "token_id": 7192,
+              "fragment": " maximum"
+            }
+          ],
+          "alias_sha256": "3f682e2a5ec03233596907c26cf11f26fcc8f25f66ab32d3a04179143028a8a0"
+        }
+      ],
+      "primary_alias_tokens": [
+        {
+          "form": "raw",
+          "text": "most",
+          "token_id": 3562,
+          "fragment": "most"
+        },
+        {
+          "form": "leading_space",
+          "text": " most",
+          "token_id": 1429,
+          "fragment": " most"
+        },
+        {
+          "form": "raw",
+          "text": "maximum",
+          "token_id": 39187,
+          "fragment": "maximum"
+        },
+        {
+          "form": "leading_space",
+          "text": " maximum",
+          "token_id": 7192,
+          "fragment": " maximum"
+        }
+      ],
+      "primary_token_ids": [
+        3562,
+        1429,
+        39187,
+        7192
+      ],
+      "full_vocabulary_rank_available": true,
+      "six_way_score_available": true
+    },
+    "antonym": {
+      "semantic_candidates": [
+        "antonym",
+        "opposite"
+      ],
+      "candidates": [
+        {
+          "text": "antonym",
+          "raw_token_ids": [
+            517,
+            7831
+          ],
+          "raw_fragments": [
+            "ant",
+            "onym"
+          ],
+          "leading_space_token_ids": [
+            3196,
+            7831
+          ],
+          "leading_space_fragments": [
+            " ant",
+            "onym"
+          ],
+          "accepted_single_token_forms": [],
+          "alias_sha256": "05b0616b2e62eb0c2ac87605a4979df9e6983a86b5af243bce9fcc5774ec80ae"
+        },
+        {
+          "text": "opposite",
+          "raw_token_ids": [
+            453,
+            13607
+          ],
+          "raw_fragments": [
+            "op",
+            "posite"
+          ],
+          "leading_space_token_ids": [
+            14002
+          ],
+          "leading_space_fragments": [
+            " opposite"
+          ],
+          "accepted_single_token_forms": [
+            {
+              "form": "leading_space",
+              "text": " opposite",
+              "token_id": 14002,
+              "fragment": " opposite"
+            }
+          ],
+          "alias_sha256": "366777fcc18275a217cba63b8dbe5d1c2b20d15c08517607573f356ada72f698"
+        }
+      ],
+      "primary_alias_tokens": [
+        {
+          "form": "leading_space",
+          "text": " opposite",
+          "token_id": 14002,
+          "fragment": " opposite"
+        }
+      ],
+      "primary_token_ids": [
+        14002
+      ],
+      "full_vocabulary_rank_available": true,
+      "six_way_score_available": true
+    }
+  },
+  "definition_sha256": "104d4909ca5ad56529d5a651444106248237679257cb7efc78072b5dc70a7c04"
+}
